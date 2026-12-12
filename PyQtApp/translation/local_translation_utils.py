@@ -8,6 +8,8 @@ LANGUAGE_NAMES = {
     "zh": "Chinese",
     "zh-cn": "Chinese",
     "zh-hans": "Chinese",
+    "zh-hans-cn": "Chinese",
+    "zh-sg": "Chinese",
     "en": "English",
     "tr": "Turkish",
     "de": "German",

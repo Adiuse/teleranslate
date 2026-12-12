@@ -25,6 +25,8 @@ class LocalTranslationUtilsTests(unittest.TestCase):
         self.assertEqual(language_name("zh"), "Chinese")
         self.assertEqual(language_name("zh-CN"), "Chinese")
         self.assertEqual(language_name("zh_Hans"), "Chinese")
+        self.assertEqual(language_name("zh-Hans-CN"), "Chinese")
+        self.assertEqual(language_name("zh-SG"), "Chinese")
 
     def test_traditional_chinese_is_not_silently_mapped_to_simplified(self):
         with self.assertRaises(ValueError):

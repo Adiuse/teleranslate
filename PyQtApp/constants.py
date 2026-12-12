@@ -50,6 +50,7 @@ LOCAL_MODEL_SHA256 = "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc3
 LOCAL_LLAMA_CPP_PYTHON_COMMIT = "c4efd1b38fdf97a6c6c132ae5fa8c80f6bfbd400"
 LOCAL_LLAMA_CPP_COMMIT = "56354d960f6da37d0de1d52f3cc5254b24298423"
 LOCAL_LLAMA_CPP_MINIMUM_COMMIT = "5a09582d80600fb5b0a8966e870061bddc8a3732"
+LOCAL_LLAMA_CPP_MARKER_FILENAME = ".teleranslate_llama_cpp_backend_commit"
 
 # --- ثابت‌های پیش‌فرض برای URLهای هر مسیر ترجمه (بدون تغییر) ---
 # این URLها توسط TranslationHandler به سرویس Node.js ارسال می‌شوند.

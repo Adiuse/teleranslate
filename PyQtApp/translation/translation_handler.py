@@ -342,17 +342,31 @@ class TranslationHandler(QObject):
             f"خطای آماده‌سازی مدل محلی: {self._local_model_error}"
         )
 
+        failed_gumids = set()
         while self._request_queue:
             request_data = self._request_queue.popleft()
             gumid = request_data.get("gumid")
             if gumid:
-                self._preserved_data_map.pop(gumid, None)
-                self.translation_failed.emit(gumid, self._local_model_error)
+                failed_gumids.add(gumid)
+
+        # A worker may also terminate unexpectedly while one request is active.
+        # Release those pending IDs too; otherwise the queue can remain non-idle forever.
+        for gumid in list(self._pending_requests):
+            self._pending_requests.pop(gumid, None)
+            failed_gumids.add(gumid)
+
+        self._active_ws_requests_count = 0
+        for gumid in failed_gumids:
+            self._preserved_data_map.pop(gumid, None)
+            self.translation_failed.emit(gumid, self._local_model_error)
 
         if self._local_thread is not None and self._local_thread.isRunning():
             self._local_thread.quit()
         self._emit_queue_status()
-        self.local_model_failed.emit(self._local_model_error)
+        QTimer.singleShot(
+            0,
+            lambda error=self._local_model_error: self.local_model_failed.emit(error),
+        )
 
     def _on_local_translation_succeeded(self, gumid: str, translated_text: str):
         self._handle_translation_response_success(
@@ -657,10 +671,10 @@ class TranslationHandler(QObject):
         self._process_request_queue() 
 
     def add_item_to_queue(self, gumid: str, message_data_from_main_app: dict, priority_path_key: str):
-        if self._is_shutting_down:
+        if self.engine == "local" and self._is_shutting_down:
             self.translation_failed.emit(
                 gumid,
-                "موتور ترجمه در حال خاموش شدن است؛ درخواست جدید پذیرفته نشد.",
+                "موتور ترجمه محلی در حال خاموش شدن است؛ درخواست جدید پذیرفته نشد.",
             )
             return
 

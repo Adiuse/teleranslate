@@ -40,8 +40,12 @@ export FORCE_CMAKE=1
 
 "$PYTHON" -m pip install --no-cache-dir --force-reinstall "$RUNTIME_ROOT"
 "$PYTHON" - <<'PY'
+from pathlib import Path
+import llama_cpp
 from llama_cpp import Llama, __version__
 
+marker = Path(llama_cpp.__file__).resolve().parent / ".teleranslate_llama_cpp_backend_commit"
+marker.write_text("56354d960f6da37d0de1d52f3cc5254b24298423", encoding="ascii")
 print(f"llama-cpp-python {__version__} installed.")
-print("CPU-only Hy-MT3-compatible backend source commit verified by installer.")
+print(f"Verified backend marker: {marker.read_text(encoding='ascii').strip()}")
 PY

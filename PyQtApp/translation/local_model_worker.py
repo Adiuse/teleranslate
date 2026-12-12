@@ -239,12 +239,30 @@ class LocalModelWorker(QObject):
         try:
             # Check the optional runtime before downloading a large model file.
             try:
+                import llama_cpp
                 from llama_cpp import Llama
             except ImportError as error:
                 raise RuntimeError(
                     "وابستگی llama-cpp-python نصب نیست. دستور نصب در "
                     "PyQtApp/requirements-local.txt و docs/local-translation-installation-fa.md آمده است."
                 ) from error
+
+            runtime_marker = (
+                Path(llama_cpp.__file__).resolve().parent
+                / constants.LOCAL_LLAMA_CPP_MARKER_FILENAME
+            )
+            try:
+                installed_backend_commit = runtime_marker.read_text(encoding="ascii").strip()
+            except OSError as error:
+                raise RuntimeError(
+                    "نسخه سازگار llama.cpp تأیید نشده است؛ "
+                    "اسکریپت PyQtApp/scripts/install_local_cpu_runtime.sh را اجرا کنید."
+                ) from error
+            if installed_backend_commit != constants.LOCAL_LLAMA_CPP_COMMIT:
+                raise RuntimeError(
+                    "نسخه backend نصب‌شده با Hy-MT3 سازگار نیست؛ "
+                    "اسکریپت PyQtApp/scripts/install_local_cpu_runtime.sh را دوباره اجرا کنید."
+                )
             try:
                 import psutil
             except ImportError as error:
@@ -300,9 +318,12 @@ class LocalModelWorker(QObject):
                     "فقط مدل سازگار Tencent Hy-MT3-1.8B را انتخاب کنید."
                 )
             has_chat_template = any(
-                key == "tokenizer.chat_template"
-                or key.startswith("tokenizer.chat_template.")
-                for key in metadata
+                (
+                    key == "tokenizer.chat_template"
+                    or key.startswith("tokenizer.chat_template.")
+                )
+                and bool(value)
+                for key, value in metadata.items()
             )
             if not has_chat_template:
                 self._release_model()
