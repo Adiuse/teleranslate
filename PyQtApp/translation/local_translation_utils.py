@@ -109,3 +109,18 @@ def resolve_cpu_threads(requested_threads: int = 0, cpu_count: int | None = None
     if requested_threads > 0:
         return max(1, min(int(requested_threads), logical_cpus))
     return max(1, min(8, logical_cpus // 2 or 1))
+
+
+def select_runtime_profile(available_memory_bytes: int) -> tuple[int, int]:
+    """Select context and batch sizes from currently available physical memory."""
+    gib = 1024 ** 3
+    if available_memory_bytes < int(2.5 * gib):
+        raise MemoryError(
+            "RAM آزاد برای بارگذاری مدل Hy-MT3 کافی نیست (حداقل حدود ۲٫۵ گیگابایت لازم است). "
+            "برنامه‌های دیگر را ببندید یا در اجرای بعدی Gemini را انتخاب کنید."
+        )
+    if available_memory_bytes < 4 * gib:
+        return 2048, 64
+    if available_memory_bytes < 6 * gib:
+        return 3072, 96
+    return 4096, 128

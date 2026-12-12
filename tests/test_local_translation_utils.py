@@ -5,6 +5,7 @@ from PyQtApp.translation.local_translation_utils import (
     calculate_max_new_tokens,
     language_name,
     resolve_cpu_threads,
+    select_runtime_profile,
 )
 
 
@@ -47,6 +48,16 @@ class LocalTranslationUtilsTests(unittest.TestCase):
         self.assertEqual(resolve_cpu_threads(0, cpu_count=2), 1)
         self.assertEqual(resolve_cpu_threads(16, cpu_count=4), 4)
         self.assertEqual(resolve_cpu_threads(2, cpu_count=8), 2)
+
+    def test_runtime_profile_adapts_context_and_batch_to_available_ram(self):
+        gib = 1024 ** 3
+        self.assertEqual(select_runtime_profile(8 * gib), (4096, 128))
+        self.assertEqual(select_runtime_profile(5 * gib), (3072, 96))
+        self.assertEqual(select_runtime_profile(int(3.5 * gib)), (2048, 64))
+
+    def test_runtime_profile_rejects_insufficient_ram(self):
+        with self.assertRaises(MemoryError):
+            select_runtime_profile(2 * 1024 ** 3)
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ from .local_translation_utils import (
     calculate_max_new_tokens,
     language_name,
     resolve_cpu_threads,
+    select_runtime_profile,
 )
 
 
@@ -42,6 +43,7 @@ class LocalModelWorker(QObject):
         self.requested_threads = requested_threads
         self._stop_event = threading.Event()
         self._llm = None
+        self._context_size = constants.LOCAL_MODEL_CONTEXT_SIZE
 
     def request_stop(self) -> None:
         """Thread-safe stop request checked during download and streamed inference."""
@@ -151,6 +153,15 @@ class LocalModelWorker(QObject):
                     "وابستگی llama-cpp-python نصب نیست. دستور نصب در "
                     "PyQtApp/requirements-local.txt و docs/local-translation-installation-fa.md آمده است."
                 ) from error
+            try:
+                import psutil
+            except ImportError as error:
+                raise RuntimeError(
+                    "وابستگی psutil نصب نیست؛ آن را از PyQtApp/requirements-local.txt نصب کنید."
+                ) from error
+
+            available_memory = int(psutil.virtual_memory().available)
+            self._context_size, batch_size = select_runtime_profile(available_memory)
 
             if self.model_path:
                 model_file = Path(self.model_path).expanduser()
@@ -170,13 +181,15 @@ class LocalModelWorker(QObject):
                 self.requested_threads,
                 os.cpu_count(),
             )
+            available_gib = available_memory / (1024 ** 3)
             self.status_update.emit(
-                f"در حال آماده‌سازی مدل محلی؛ CPU threads: {cpu_threads}، بدون GPU..."
+                f"RAM آزاد: {available_gib:.1f} GiB؛ context: {self._context_size}؛ "
+                f"batch: {batch_size}؛ CPU threads: {cpu_threads}؛ بدون GPU..."
             )
             self._llm = Llama(
                 model_path=model_path,
-                n_ctx=constants.LOCAL_MODEL_CONTEXT_SIZE,
-                n_batch=128,
+                n_ctx=self._context_size,
+                n_batch=batch_size,
                 n_threads=cpu_threads,
                 n_threads_batch=cpu_threads,
                 n_gpu_layers=0,
@@ -216,7 +229,7 @@ class LocalModelWorker(QObject):
             prompt_tokens = len(self._llm.tokenize(prompt.encode("utf-8")))
             max_tokens = calculate_max_new_tokens(
                 prompt_tokens,
-                context_size=constants.LOCAL_MODEL_CONTEXT_SIZE,
+                context_size=self._context_size,
                 max_output_tokens=constants.LOCAL_MODEL_MAX_OUTPUT_TOKENS,
             )
 
