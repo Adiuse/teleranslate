@@ -1,0 +1,53 @@
+import unittest
+
+from PyQtApp.translation.local_translation_utils import (
+    build_translation_prompt,
+    calculate_max_new_tokens,
+    language_name,
+    resolve_cpu_threads,
+)
+
+
+class LocalTranslationUtilsTests(unittest.TestCase):
+    def test_persian_language_name(self):
+        self.assertEqual(language_name("fa"), "Persian")
+
+    def test_simplified_chinese_language_names(self):
+        self.assertEqual(language_name("zh"), "Chinese")
+        self.assertEqual(language_name("zh-CN"), "Chinese")
+        self.assertEqual(language_name("zh_Hans"), "Chinese")
+
+    def test_traditional_chinese_is_not_silently_mapped_to_simplified(self):
+        with self.assertRaises(ValueError):
+            language_name("zh-TW")
+
+    def test_unknown_language_is_rejected(self):
+        with self.assertRaises(ValueError):
+            language_name("xx-UNKNOWN")
+
+    def test_prompt_uses_translation_instruction_and_preserves_source(self):
+        source = "سلام\nhttps://example.com\n@username 😀"
+        prompt = build_translation_prompt(source, "Chinese")
+        self.assertIn("Translate the following text into Chinese", prompt)
+        self.assertIn("Simplified Chinese characters", prompt)
+        self.assertIn(source, prompt)
+        self.assertIn("only output the translated result", prompt)
+
+    def test_generation_length_is_bounded_by_context(self):
+        result = calculate_max_new_tokens(1000, context_size=4096, max_output_tokens=2048)
+        self.assertLessEqual(result, 2048)
+        self.assertLessEqual(result, 4096 - 1000 - 32)
+
+    def test_oversized_prompt_is_rejected_instead_of_truncated(self):
+        with self.assertRaises(ValueError):
+            calculate_max_new_tokens(4000, context_size=4096)
+
+    def test_cpu_thread_count_is_adaptive_and_bounded(self):
+        self.assertEqual(resolve_cpu_threads(0, cpu_count=8), 4)
+        self.assertEqual(resolve_cpu_threads(0, cpu_count=2), 1)
+        self.assertEqual(resolve_cpu_threads(16, cpu_count=4), 4)
+        self.assertEqual(resolve_cpu_threads(2, cpu_count=8), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

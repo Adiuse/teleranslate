@@ -10,13 +10,14 @@ import traceback
 from collections import deque
 import threading
 import uuid
-from PyQt6.QtCore import QObject, pyqtSignal, QTimer
+from PyQt6.QtCore import QObject, pyqtSignal, QTimer, QThread
 import websockets
 from .. import constants
 from ..utils import process_text_for_translation_state2
 from ..text_processors import remove_persian_chars # <--- تغییر: ایمپورت فانکشن جدید
+from .local_model_worker import LocalModelWorker
 
-LOG_PREFIX_HANDLER = "[TranslationHandlerWS]"
+LOG_PREFIX_HANDLER = "[TranslationHandler]"
 
 class TranslationHandler(QObject):
     translation_status_update = pyqtSignal(str)
@@ -25,19 +26,32 @@ class TranslationHandler(QObject):
     log_message_signal = pyqtSignal(str, str)
     translation_queue_status_signal = pyqtSignal(bool, int)
     gemini_warmup_status_signal = pyqtSignal(bool)
+    local_translation_requested = pyqtSignal(str, str, str, str)
 
     PATH_KEY_INCOMING_HIGH = "INCOMING_HIGH"
     PATH_KEY_INCOMING_LOW = "INCOMING_LOW"
     PATH_KEY_OUTGOING_HIGH = "OUTGOING_HIGH"
     PATH_KEY_OUTGOING_LOW = "OUTGOING_LOW"
 
-    def __init__(self, config_manager, db_manager, parent=None):
+    def __init__(self, config_manager, db_manager, parent=None, engine="gemini"):
         super().__init__(parent)
         self.config_manager = config_manager
         self.db_manager = db_manager
         self._parent_app = parent
+        self.engine = (engine or "gemini").strip().lower()
+        if self.engine not in {"gemini", "local"}:
+            raise ValueError(f"Unsupported translation engine: {engine}")
 
-        self._log(f"Initializing with WebSocket architecture...", constants.LOG_LEVEL_TRANSLATION_HANDLER)
+        self._local_thread: QThread | None = None
+        self._local_worker: LocalModelWorker | None = None
+        self._local_model_ready = False
+        self._local_model_failed = False
+        self._local_model_error = ""
+
+        self._log(
+            f"Initializing translation handler with engine='{self.engine}'.",
+            constants.LOG_LEVEL_TRANSLATION_HANDLER,
+        )
 
         self._node_process: subprocess.Popen | None = None
         self._ws_connection: websockets.client.WebSocketClientProtocol | None = None
@@ -138,8 +152,14 @@ class TranslationHandler(QObject):
         self._max_concurrent_ws_requests = self.config_manager.get_max_concurrent_ws_requests()
         self._log(f"Config REFRESHED: WS_URI='{self._ws_uri}', NodeScript='{self._node_script_path}', MaxReq='{self._max_concurrent_ws_requests}', ChromeProfileDir='{self._chrome_profile_directory}'", constants.LOG_LEVEL_CONFIG_DETAIL)
 
-        if self._is_shutting_down:
-            self._log("Service is shutting down, not starting/connecting.", constants.LOG_LEVEL_INFO); return
+        # This method is also used after settings changes. A previous stop must
+        # not permanently disable the handler.
+        self._is_shutting_down = False
+
+        if self.engine == "local":
+            self._start_local_model()
+            return
+
         if self._ws_connection is not None:
             self._log("WebSocket connection object exists. Assuming connected or attempting.", constants.LOG_LEVEL_DEBUG)
             if not self._listen_task or (self._listen_task and self._listen_task.done()):
@@ -158,6 +178,112 @@ class TranslationHandler(QObject):
         else:
             self._log("Asyncio loop not available/running. Cannot connect WebSocket.", constants.LOG_LEVEL_ERROR)
             self._schedule_connection_retry()
+
+    def _start_local_model(self):
+        """Start the persistent CPU model worker without blocking the Qt UI."""
+        if self._local_thread is not None and self._local_thread.isRunning():
+            state = "آماده" if self._local_model_ready else "در حال آماده‌سازی"
+            self.translation_status_update.emit(f"موتور محلی: {state}")
+            return
+
+        if self._local_thread is not None:
+            self._local_thread.deleteLater()
+        self._local_thread = None
+        self._local_worker = None
+        self._local_model_ready = False
+        self._local_model_failed = False
+        self._local_model_error = ""
+
+        try:
+            self._local_worker = LocalModelWorker(
+                model_path=self.config_manager.get_local_model_path(),
+                model_dir=self.config_manager.get_local_model_dir(),
+                requested_threads=self.config_manager.get_local_model_threads(),
+            )
+            self._local_thread = QThread(self)
+            self._local_worker.moveToThread(self._local_thread)
+
+            self._local_thread.started.connect(self._local_worker.load_model)
+            self.local_translation_requested.connect(self._local_worker.translate)
+            self._local_worker.status_update.connect(self.translation_status_update.emit)
+            self._local_worker.model_ready.connect(self._on_local_model_ready)
+            self._local_worker.model_failed.connect(self._on_local_model_failed)
+            self._local_worker.translation_succeeded.connect(
+                self._on_local_translation_succeeded
+            )
+            self._local_worker.translation_failed.connect(
+                self._on_local_translation_failed
+            )
+            self._local_thread.finished.connect(self._local_worker.deleteLater)
+            self._local_thread.finished.connect(self._on_local_thread_finished)
+
+            self.translation_status_update.emit(
+                "موتور محلی: در حال آماده‌سازی مدل و بررسی فایل‌های موردنیاز..."
+            )
+            self._local_thread.start()
+        except Exception as error:
+            self._local_model_failed = True
+            self._local_model_error = f"{type(error).__name__}: {error}"
+            self.translation_status_update.emit(
+                f"خطا در راه‌اندازی موتور محلی: {self._local_model_error}"
+            )
+            self._log(self._local_model_error, constants.LOG_LEVEL_CRITICAL)
+
+    def _on_local_thread_finished(self):
+        # The worker is deleted with its owning thread. Clear the Python wrapper
+        # before shutdown/restart code can accidentally call a deleted QObject.
+        self._local_worker = None
+
+    def _on_local_model_ready(self, model_path: str):
+        if self._is_shutting_down:
+            return
+        self._local_model_ready = True
+        self._local_model_failed = False
+        self._local_model_error = ""
+        self._log(
+            f"Local CPU model is ready: {model_path}",
+            constants.LOG_LEVEL_SUCCESS,
+        )
+        self.translation_status_update.emit("موتور ترجمه محلی آماده است.")
+        self._emit_queue_status()
+        self._process_request_queue()
+
+    def _on_local_model_failed(self, error_message: str):
+        if self._is_shutting_down:
+            return
+        self._local_model_ready = False
+        self._local_model_failed = True
+        self._local_model_error = str(error_message)
+        self._log(
+            f"Local model initialization failed: {self._local_model_error}",
+            constants.LOG_LEVEL_ERROR,
+        )
+        self.translation_status_update.emit(
+            f"خطای آماده‌سازی مدل محلی: {self._local_model_error}"
+        )
+
+        while self._request_queue:
+            request_data = self._request_queue.popleft()
+            gumid = request_data.get("gumid")
+            if gumid:
+                self._preserved_data_map.pop(gumid, None)
+                self.translation_failed.emit(gumid, self._local_model_error)
+
+        if self._local_thread is not None:
+            self._local_thread.quit()
+        self._emit_queue_status()
+
+    def _on_local_translation_succeeded(self, gumid: str, translated_text: str):
+        self._handle_translation_response_success(
+            gumid,
+            {
+                "translated_message": translated_text,
+                "status": "success_from_local_model",
+            },
+        )
+
+    def _on_local_translation_failed(self, gumid: str, error_message: str):
+        self._handle_translation_response_error(gumid, error_message)
 
     def _start_node_service_process(self):
         """
@@ -343,8 +469,12 @@ class TranslationHandler(QObject):
             self._listen_task = None
 
     def _handle_node_response_success(self, gumid: str, response_data: dict):
+        """Backward-compatible WebSocket response entry point."""
+        self._handle_translation_response_success(gumid, response_data)
+
+    def _handle_translation_response_success(self, gumid: str, response_data: dict):
         """
-        Handles a successful translation response from the Node.js service.
+        Handles a successful response from either translation provider.
         Reconstructs the final message with emojis, applies Persian character removal
         for outgoing messages, and emits the translation_completed signal.
         """
@@ -378,9 +508,21 @@ class TranslationHandler(QObject):
 
         text_to_emit = final_translated_text_with_emojis_and_prefix
         if is_outgoing_message:
-            self._log(f"GUMID {gumid} is an outgoing message (Path: {path_key_of_request}). Applying Persian character removal.", constants.LOG_LEVEL_INFO)
-            text_to_emit = remove_persian_chars(final_translated_text_with_emojis_and_prefix)
-            self._log(f"GUMID {gumid} after Persian removal: '{text_to_emit[:100]}...'", constants.LOG_LEVEL_DEBUG)
+            local_target_language = str(original_request_data.get("target_lang", "")).lower()
+            should_remove_persian = not (
+                self.engine == "local" and local_target_language in {"fa", "persian"}
+            )
+            if should_remove_persian:
+                self._log(
+                    f"GUMID {gumid} is outgoing (Path: {path_key_of_request}). "
+                    "Applying Persian character removal.",
+                    constants.LOG_LEVEL_INFO,
+                )
+                text_to_emit = remove_persian_chars(final_translated_text_with_emojis_and_prefix)
+                self._log(
+                    f"GUMID {gumid} after Persian removal: '{text_to_emit[:100]}...'",
+                    constants.LOG_LEVEL_DEBUG,
+                )
         # --- پایان تغییر ---
 
         if not original_message_payload: 
@@ -397,17 +539,26 @@ class TranslationHandler(QObject):
         })
         
         self.translation_completed.emit(completed_data_for_main_app)
-        self.translation_status_update.emit(f"{gumid}: ترجمه موفق (WS)")
+        provider_label = (
+            "مدل محلی"
+            if response_data.get("status") == "success_from_local_model"
+            else "Gemini"
+        )
+        self.translation_status_update.emit(f"{gumid}: ترجمه موفق ({provider_label})")
         self._emit_queue_status()
         self._process_request_queue()
 
     def _handle_node_response_error(self, gumid: str | None, error_message: str):
+        """Backward-compatible WebSocket error entry point."""
+        self._handle_translation_response_error(gumid, error_message)
+
+    def _handle_translation_response_error(self, gumid: str | None, error_message: str):
         """
-        Handles an error response from the Node.js service for a translation request.
+        Handles an error response from the selected translation provider.
         Removes the request from pending, emits failure signals, and updates status.
         """
         if not gumid: 
-            self._log(f"Error from Node.js without GUMID: {error_message}", constants.LOG_LEVEL_ERROR)
+            self._log(f"Translation provider error without GUMID: {error_message}", constants.LOG_LEVEL_ERROR)
             return
         if gumid not in self._pending_requests:
             self._log(f"⚠️ Error for GUMID {gumid} but not in pending. Discarding. Error: {error_message}", constants.LOG_LEVEL_WARN)
@@ -416,7 +567,10 @@ class TranslationHandler(QObject):
         self._active_ws_requests_count = max(0, self._active_ws_requests_count - 1)
         self._preserved_data_map.pop(gumid, None)
         self.translation_failed.emit(gumid, str(error_message))
-        self.translation_status_update.emit(f"{gumid}: خطای ترجمه (WS) - {str(error_message)[:70]}") 
+        provider_label = "مدل محلی" if self.engine == "local" else "Gemini"
+        self.translation_status_update.emit(
+            f"{gumid}: خطای ترجمه ({provider_label}) - {str(error_message)[:70]}"
+        )
         self._emit_queue_status()
         self._process_request_queue() 
 
@@ -475,30 +629,73 @@ class TranslationHandler(QObject):
             self.translation_completed.emit(completed_data)
             self.translation_status_update.emit(f"{gumid}: متنی برای ترجمه نبود (فقط ایموجی/پیشوند)."); self._emit_queue_status(); return
 
-        url_path = "" 
-        if priority_path_key == self.PATH_KEY_INCOMING_HIGH: url_path = self.config_manager.get_incoming_high_priority_gemini_url_config()
-        elif priority_path_key == self.PATH_KEY_INCOMING_LOW: url_path = self.config_manager.get_incoming_low_priority_gemini_url_config()
-        elif priority_path_key == self.PATH_KEY_OUTGOING_HIGH: url_path = self.config_manager.get_outgoing_high_priority_gemini_url_config()
-        elif priority_path_key == self.PATH_KEY_OUTGOING_LOW: url_path = self.config_manager.get_outgoing_low_priority_gemini_url_config()
-        
-        if not url_path: 
-            self._log(f"ERROR: Gemini URL for path_key '{priority_path_key}' is not configured. Cannot translate GUMID {gumid}.", constants.LOG_LEVEL_ERROR)
-            self.translation_failed.emit(gumid, f"URL برای مسیر {priority_path_key} تنظیم نشده.")
-            self._preserved_data_map.pop(gumid, None); self._emit_queue_status(); return
+        if self.engine == "local" and self._local_model_failed:
+            self._preserved_data_map.pop(gumid, None)
+            self.translation_failed.emit(
+                gumid,
+                self._local_model_error or "موتور ترجمه محلی آماده نیست.",
+            )
+            self._emit_queue_status()
+            return
 
         request_node_payload = {
-            "gumid": gumid, 
+            "gumid": gumid,
             "text_to_translate": core_node,
-            "path_key": priority_path_key, 
-            "gemini_url": url_path,
+            "path_key": priority_path_key,
             "raw_original_text_with_all_emojis": raw_original,
-            "original_message_payload": self._preserved_data_map[gumid]['original_message_payload'],
-            "config": {
-                "chrome_executable_path": self._chrome_executable_path,
-                "user_data_dir": self._user_data_dir,
-                "chrome_profile_directory": self._chrome_profile_directory
-            }
+            "original_message_payload": self._preserved_data_map[gumid]["original_message_payload"],
         }
+
+        if self.engine == "gemini":
+            url_path = ""
+            if priority_path_key == self.PATH_KEY_INCOMING_HIGH:
+                url_path = self.config_manager.get_incoming_high_priority_gemini_url_config()
+            elif priority_path_key == self.PATH_KEY_INCOMING_LOW:
+                url_path = self.config_manager.get_incoming_low_priority_gemini_url_config()
+            elif priority_path_key == self.PATH_KEY_OUTGOING_HIGH:
+                url_path = self.config_manager.get_outgoing_high_priority_gemini_url_config()
+            elif priority_path_key == self.PATH_KEY_OUTGOING_LOW:
+                url_path = self.config_manager.get_outgoing_low_priority_gemini_url_config()
+
+            if not url_path:
+                self._log(
+                    f"ERROR: Gemini URL for path_key '{priority_path_key}' is not configured. "
+                    f"Cannot translate GUMID {gumid}.",
+                    constants.LOG_LEVEL_ERROR,
+                )
+                self.translation_failed.emit(
+                    gumid,
+                    f"URL برای مسیر {priority_path_key} تنظیم نشده.",
+                )
+                self._preserved_data_map.pop(gumid, None)
+                self._emit_queue_status()
+                return
+
+            request_node_payload.update(
+                {
+                    "gemini_url": url_path,
+                    "config": {
+                        "chrome_executable_path": self._chrome_executable_path,
+                        "user_data_dir": self._user_data_dir,
+                        "chrome_profile_directory": self._chrome_profile_directory,
+                    },
+                }
+            )
+        else:
+            default_target = (
+                "fa"
+                if "INCOMING" in priority_path_key.upper()
+                else self.config_manager.get_target_lang_for_outgoing()
+            )
+            target_language = (
+                message_data_from_main_app.get("target_lang") or default_target or "en"
+            )
+            request_node_payload.update(
+                {
+                    "target_lang": str(target_language),
+                    "source_lang": str(message_data_from_main_app.get("source_lang") or ""),
+                }
+            )
         
         self._request_queue.append(request_node_payload)
         self._log(f"[AddItem GUMID:{gumid}] Added to py-queue for path '{priority_path_key}'. QSize: {len(self._request_queue)}", constants.LOG_LEVEL_QUEUE)
@@ -512,7 +709,44 @@ class TranslationHandler(QObject):
         via WebSocket as long as the connection is active and the number of
         concurrent requests does not exceed the maximum allowed.
         """
-        if self._is_shutting_down: return
+        if self._is_shutting_down:
+            return
+
+        if self.engine == "local":
+            if self._local_model_failed:
+                return
+            if not self._local_model_ready:
+                self._emit_queue_status()
+                return
+            if self._local_worker is None or self._local_thread is None or not self._local_thread.isRunning():
+                self._on_local_model_failed("مدل محلی آماده نیست یا نخ پردازش آن متوقف شده است.")
+                return
+
+            # A single persistent worker serializes CPU inference and protects the
+            # model context from concurrent access.
+            while self._request_queue and self._active_ws_requests_count < 1:
+                request_data = self._request_queue.popleft()
+                gumid = request_data["gumid"]
+
+                db_data_check = self.db_manager.get_message_data_by_gumid(gumid) if self.db_manager else None
+                if db_data_check and db_data_check.get("translated_message"):
+                    self._preserved_data_map.pop(gumid, None)
+                    self._emit_queue_status()
+                    continue
+
+                self._pending_requests[gumid] = request_data
+                self._active_ws_requests_count += 1
+                self.translation_status_update.emit(f"{gumid}: ارسال به مدل محلی...")
+                self.local_translation_requested.emit(
+                    gumid,
+                    request_data.get("text_to_translate", ""),
+                    request_data.get("target_lang", "fa"),
+                    request_data.get("source_lang", ""),
+                )
+
+            self._emit_queue_status()
+            return
+
         if self._ws_connection is None:
              self._log("WS connection object is None. Cannot process queue. Scheduling retry if not already.", constants.LOG_LEVEL_WARN)
              if not self._connection_retry_timer.isActive(): self._schedule_connection_retry()
@@ -597,65 +831,123 @@ class TranslationHandler(QObject):
         active_to_node_count = self._active_ws_requests_count 
         total_handler_pending = py_pending_count + active_to_node_count 
         is_handler_idle = total_handler_pending == 0 
-        status_text = "سرویس ترجمه: "
-        if self._ws_connection is not None: status_text += "متصل" 
-        elif self._connection_retry_timer and self._connection_retry_timer.isActive(): status_text += "در حال تلاش برای اتصال..."
-        elif self._is_shutting_down: status_text += "در حال خاموش شدن..."
-        else: status_text += "قطع (یا در حال راه‌اندازی)"
-        status_text += f" | صف پایتون: {py_pending_count}"
-        if self._ws_connection is not None or active_to_node_count > 0 : status_text += f" | فعال به Node: {active_to_node_count}"
+        if self.engine == "local":
+            if self._is_shutting_down:
+                engine_status = "در حال خاموش شدن"
+            elif self._local_model_failed:
+                engine_status = "خطا در آماده‌سازی"
+            elif self._local_model_ready:
+                engine_status = "آماده روی CPU"
+            else:
+                engine_status = "در حال دانلود/بارگذاری مدل"
+            status_text = f"موتور محلی: {engine_status}"
+            status_text += f" | صف: {py_pending_count}"
+            if active_to_node_count:
+                status_text += f" | فعال: {active_to_node_count}"
+        else:
+            status_text = "سرویس ترجمه: "
+            if self._ws_connection is not None:
+                status_text += "متصل"
+            elif self._connection_retry_timer and self._connection_retry_timer.isActive():
+                status_text += "در حال تلاش برای اتصال..."
+            elif self._is_shutting_down:
+                status_text += "در حال خاموش شدن..."
+            else:
+                status_text += "قطع (یا در حال راه‌اندازی)"
+            status_text += f" | صف پایتون: {py_pending_count}"
+            if self._ws_connection is not None or active_to_node_count > 0:
+                status_text += f" | فعال به Node: {active_to_node_count}"
         self.translation_queue_status_signal.emit(is_handler_idle, total_handler_pending)
         self.translation_status_update.emit(status_text)
-        ws_state_log = 'Exists' if self._ws_connection is not None else 'None'
-        if self._ws_connection: 
-            self._log(f"Queue status: PyQ={py_pending_count}, ActiveToNode={active_to_node_count}, TotalPendingPySide={total_handler_pending}. WS: {ws_state_log}", constants.LOG_LEVEL_QUEUE_DEBUG)
+        if self.engine == "gemini":
+            ws_state_log = "Exists" if self._ws_connection is not None else "None"
+            if self._ws_connection:
+                self._log(
+                    f"Queue status: PyQ={py_pending_count}, ActiveToNode={active_to_node_count}, "
+                    f"TotalPendingPySide={total_handler_pending}. WS: {ws_state_log}",
+                    constants.LOG_LEVEL_QUEUE_DEBUG,
+                )
 
     def stop_all_translations(self):
-        """
-        Stops the Node.js service gracefully by sending a SIGINT signal,
-        mimicking a Ctrl+C command, which is handled by the Node.js process.
-        """
-        self._log("Attempting to stop all translations and shut down Node.js service...", constants.LOG_LEVEL_INFO)
+        """Stop the active translation provider and release its resources."""
+        self._log("Stopping translation provider...", constants.LOG_LEVEL_INFO)
         if self._is_shutting_down:
             self._log("Shutdown already in progress.", constants.LOG_LEVEL_DEBUG)
             return
         self._is_shutting_down = True
 
-        # Stop trying to reconnect if the timer is active
-        if hasattr(self, '_connection_retry_timer') and self._connection_retry_timer:
+        if self._connection_retry_timer:
             self._connection_retry_timer.stop()
 
-        # Clean up Python-side queues and tasks first
-        if hasattr(self, '_listen_task') and self._listen_task and not self._listen_task.done():
+        if self._listen_task and not self._listen_task.done():
             self._listen_task.cancel()
+
         self._request_queue.clear()
         self._pending_requests.clear()
+        self._preserved_data_map.clear()
+        self._active_ws_requests_count = 0
 
-        # Corrected Shutdown Logic
+        if self.engine == "local":
+            if self._local_worker is not None:
+                try:
+                    self._local_worker.request_stop()
+                except RuntimeError:
+                    # The worker QObject may already have been deleted by QThread.
+                    self._local_worker = None
+
+            if self._local_thread is not None:
+                if self._local_thread.isRunning():
+                    self._local_thread.quit()
+                    if not self._local_thread.wait(30000):
+                        self._log(
+                            "Local model worker is still finishing a non-interruptible load operation.",
+                            constants.LOG_LEVEL_WARN,
+                        )
+                        return
+                self._local_thread.deleteLater()
+
+            self._local_thread = None
+            self._local_worker = None
+            self._local_model_ready = False
+            self._log("Local translation worker stopped.", constants.LOG_LEVEL_SUCCESS)
+            return
+
+        if self._ws_connection is not None and self.async_loop and self.async_loop.is_running():
+            asyncio.run_coroutine_threadsafe(self._ws_connection.close(), self.async_loop)
+            self._ws_connection = None
+
         if self._node_process and self._node_process.poll() is None:
             pid = self._node_process.pid
-            self._log(f"Node.js process (PID: {pid}) is running. Sending graceful shutdown signal (SIGINT)...", constants.LOG_LEVEL_INFO)
+            self._log(
+                f"Node.js process (PID: {pid}) is running. Sending graceful shutdown signal (SIGINT)...",
+                constants.LOG_LEVEL_INFO,
+            )
             try:
-                # On Windows, sending CTRL_C_EVENT is the equivalent of SIGINT for console processes
                 if sys.platform == "win32":
                     os.kill(pid, signal.CTRL_C_EVENT)
-                else: # For macOS and Linux
+                else:
                     self._node_process.send_signal(signal.SIGINT)
-
-                # Wait for the process to terminate
-                self._node_process.wait(timeout=8) # Increased timeout to 8 seconds for graceful shutdown
-                self._log(f"Node.js process (PID: {pid}) terminated gracefully.", constants.LOG_LEVEL_SUCCESS)
-
+                self._node_process.wait(timeout=8)
+                self._log(
+                    f"Node.js process (PID: {pid}) terminated gracefully.",
+                    constants.LOG_LEVEL_SUCCESS,
+                )
             except subprocess.TimeoutExpired:
-                self._log(f"Node.js process (PID: {pid}) did not terminate gracefully after 8 seconds. Killing it.", constants.LOG_LEVEL_WARN)
+                self._log(
+                    f"Node.js process (PID: {pid}) did not terminate gracefully after 8 seconds. Killing it.",
+                    constants.LOG_LEVEL_WARN,
+                )
                 self._node_process.kill()
-            except Exception as e:
-                self._log(f"An error occurred during graceful shutdown: {e}. Forcefully killing process.", constants.LOG_LEVEL_ERROR)
+            except Exception as error:
+                self._log(
+                    f"An error occurred during graceful shutdown: {error}. Forcefully killing it.",
+                    constants.LOG_LEVEL_ERROR,
+                )
                 self._node_process.kill()
         else:
             self._log("Node.js process was not running or already terminated.", constants.LOG_LEVEL_INFO)
-        
-        self._log("Translation service shutdown process from Python side is complete.", constants.LOG_LEVEL_INFO)
+
+        self._log("Translation provider shutdown complete.", constants.LOG_LEVEL_INFO)
 
     def _get_path_urls_from_config(self) -> dict:
             """

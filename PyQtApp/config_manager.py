@@ -266,6 +266,29 @@ class ConfigManager:
     def set_translate_outgoing_enabled(self, enabled: bool):
         self.set_setting("Translation", constants.SETTING_TRANSLATE_OUTGOING_ENABLED, enabled)
 
+    # --- تنظیمات موتور ترجمه محلی ---
+    def get_local_model_path(self) -> str:
+        """Optional user-supplied GGUF path; empty means auto-download the default model."""
+        return self.get_setting("LocalTranslation", "model_path", "", str)
+
+    def set_local_model_path(self, value: str):
+        self.set_setting("LocalTranslation", "model_path", value)
+
+    def get_local_model_threads(self) -> int:
+        """Zero selects a conservative thread count automatically."""
+        return self.get_setting(
+            "LocalTranslation",
+            "threads",
+            constants.LOCAL_MODEL_DEFAULT_THREADS,
+            int,
+        )
+
+    def set_local_model_threads(self, value: int):
+        self.set_setting("LocalTranslation", "threads", value)
+
+    def get_local_model_dir(self) -> str:
+        return os.path.join(self.get_data_dir(), "models")
+
     # --- جدید: Getter و Setter برای chrome_profile_directory ---
     def get_chrome_profile_directory(self) -> str:
         """

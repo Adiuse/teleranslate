@@ -1,0 +1,3 @@
+# Optional CPU-only translation engine dependencies.
+# The rest of the application can continue to use Gemini without these packages.
+llama-cpp-python==0.3.38

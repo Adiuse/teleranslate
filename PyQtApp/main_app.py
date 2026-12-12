@@ -43,7 +43,7 @@ except ImportError as e:
         PATH_KEY_OUTGOING_HIGH = "OUTGOING_HIGH"
         PATH_KEY_OUTGOING_LOW = "OUTGOING_LOW"
 
-        def __init__(self, config_manager=None, db_manager=None, parent=None):
+        def __init__(self, config_manager=None, db_manager=None, parent=None, engine="gemini"):
             super().__init__(parent) # فراخوانی سازنده QObject
             self._log_placeholder_warning("init")
         def start_service_and_connect(self): self._log_placeholder_warning("start_service_and_connect")
@@ -63,6 +63,7 @@ from .ui_components.message_area_widget import MessageAreaWidget
 from .ui_components.input_area_widget import InputAreaWidget
 # from .ui_components.log_display_widget import LogDisplayWidget
 from .ui_components.settings_dialog import SettingsDialog # اطمینان از اینکه به نسخه به‌روز شده اشاره دارد
+from .ui_components.translation_engine_dialog import TranslationEngineDialog
 from .ui_components.chat_sidebar_widget import ChatSidebarWidget
 from .ui_components.emoji_picker_dialog import EmojiPickerDialog
 
@@ -71,7 +72,7 @@ class LocalTranslatorApp(QMainWindow):
     """
     Main application class for the Local Telegram Translator.
     Handles UI, Telegram connection, database, and translation logic.
-    Integrates with a persistent Node.js translation service via WebSockets.
+    Supports the existing Gemini WebSocket provider and an optional local CPU model.
     """
     log_message_to_widget_signal = pyqtSignal(str)
     telegram_connection_status_signal = pyqtSignal(str)
@@ -80,17 +81,27 @@ class LocalTranslatorApp(QMainWindow):
     update_sidebar_signal = pyqtSignal()
 
 
-    def __init__(self):
+    def __init__(self, config_manager=None, translation_engine="gemini"):
         super().__init__()
 
-        # 1. مقداردهی اولیه ConfigManager (بسیار مهم، اولین مرحله)
+        # ConfigManager is created before the startup selector and passed in by main().
         try:
-            self.config_manager = ConfigManager(constants.APP_COMPANY, constants.APP_NAME)
-        except RuntimeError as e:
-            critical_error_msg = f"امکان مقداردهی اولیه تنظیمات برنامه وجود ندارد: {e}\nبرنامه بسته خواهد شد."
+            self.config_manager = config_manager or ConfigManager(
+                constants.APP_COMPANY,
+                constants.APP_NAME,
+            )
+        except RuntimeError as error:
+            critical_error_msg = (
+                f"امکان مقداردهی اولیه تنظیمات برنامه وجود ندارد: {error}\n"
+                "برنامه بسته خواهد شد."
+            )
             print(f"CRITICAL_ERROR_INIT_CONFIG: {critical_error_msg}")
             QMessageBox.critical(self, "خطای بحرانی در تنظیمات", critical_error_msg)
             sys.exit(1)
+
+        self.translation_engine = (translation_engine or "gemini").strip().lower()
+        if self.translation_engine not in {"gemini", "local"}:
+            raise ValueError(f"موتور ترجمه ناشناخته است: {translation_engine}")
 
         self._log(f"برنامه {constants.APP_NAME} (v{constants.APP_VERSION}) شروع به کار کرد.", constants.LOG_LEVEL_APP_LIFECYCLE)
 
@@ -117,19 +128,13 @@ class LocalTranslatorApp(QMainWindow):
             self.translation_handler = TranslationHandler(
                 config_manager=self.config_manager,
                 db_manager=self.db_manager,
-                parent=self
+                parent=self,
+                engine=self.translation_engine,
             )
-            self._log("TranslationHandler (WebSocket Client Arch) با موفقیت مقداردهی اولیه شد.", constants.LOG_LEVEL_INFO)
-            # *********************************************************************************
-            # **تغییر مهم ۱: راه‌اندازی سرویس ترجمه و اتصال WebSocket در اینجا**
-            # *********************************************************************************
-            if hasattr(self.translation_handler, 'start_service_and_connect') and callable(self.translation_handler.start_service_and_connect):
-                self._log("فراخوانی start_service_and_connect برای TranslationHandler...", constants.LOG_LEVEL_INFO)
-                self.translation_handler.start_service_and_connect()
-            else:
-                # این حالت برای Placeholder TranslationHandler است
-                self._log("TranslationHandler مقداردهی شده فاقد متد start_service_and_connect است (احتمالا Placeholder).", constants.LOG_LEVEL_WARN)
-            # *********************************************************************************
+            self._log(
+                f"TranslationHandler با موتور '{self.translation_engine}' مقداردهی اولیه شد.",
+                constants.LOG_LEVEL_INFO,
+            )
 
         except Exception as e_th:
             self._log(f"خطای بحرانی در مقداردهی اولیه TranslationHandler: {type(e_th).__name__} - {e_th}", constants.LOG_LEVEL_CRITICAL)
@@ -180,6 +185,10 @@ class LocalTranslatorApp(QMainWindow):
 
         self._log("بارگذاری اولیه لیست چت‌ها از دیتابیس برای سایدبار...", constants.LOG_LEVEL_INFO)
         self._load_and_populate_sidebar()
+
+        # Start only after all UI components, state and signal connections are ready.
+        if self.translation_handler and hasattr(self.translation_handler, "start_service_and_connect"):
+            self.translation_handler.start_service_and_connect()
 
         self._log("تمام ماژول‌ها و اجزا مقداردهی اولیه شدند. برنامه آماده است.", constants.LOG_LEVEL_APP_LIFECYCLE)
 
@@ -1953,28 +1962,39 @@ class LocalTranslatorApp(QMainWindow):
             self.telegram_connection_status_signal.emit("تنظیمات تلگرام ناقص یا نامعتبر")
             QMessageBox.warning(self, "تنظیمات تلگرام ناقص", "تنظیمات جدید تلگرام ناقص یا نامعتبر است. اتصال به تلگرام ممکن نیست.")
 
-        # *********************************************************************************
-        # **تغییر مهم: راه‌اندازی مجدد سرویس ترجمه Node.js اگر تنظیمات مرتبط با آن تغییر کرده باشد**
-        # *********************************************************************************
-        # در اینجا باید بررسی شود که آیا تنظیماتی مانند URI وب‌سوکت، مسیر اسکریپت Node،
-        # مسیر Chrome، یا userDataDir تغییر کرده‌اند یا خیر.
-        # اگر تغییر کرده‌اند، باید ابتدا سرویس Node.js فعلی (اگر در حال اجراست) متوقف شود
-        # و سپس TranslationHandler با تنظیمات جدید، سرویس را مجدداً راه‌اندازی و به آن متصل شود.
-        # این منطق می‌تواند پیچیده باشد. برای سادگی، می‌توانیم همیشه پس از ذخیره تنظیمات،
-        # سرویس ترجمه را ریستارت کنیم.
-        if self.translation_handler and hasattr(self.translation_handler, 'stop_all_translations') and hasattr(self.translation_handler, 'start_service_and_connect'):
-            self._log("تنظیمات کلی ذخیره شد. راه‌اندازی مجدد سرویس ترجمه Node.js برای اعمال تغییرات احتمالی...", constants.LOG_LEVEL_INFO)
-            try:
-                self.translation_handler.stop_all_translations() # ابتدا سرویس فعلی را متوقف کن
-                # یک تاخیر کوچک برای اطمینان از بسته شدن پورت و فرآیند Node.js
-                # این می‌تواند با یک callback یا انتظار بهتر مدیریت شود.
-                QTimer.singleShot(1000, self.translation_handler.start_service_and_connect) # سپس سرویس جدید را با تنظیمات به‌روز شده شروع کن
-                self.status_bar.showMessage("سرویس ترجمه برای اعمال تنظیمات جدید، مجدداً راه‌اندازی می‌شود...", 5000)
-            except Exception as e_restart_th:
-                self._log(f"خطا در راه‌اندازی مجدد سرویس ترجمه پس از ذخیره تنظیمات: {e_restart_th}", constants.LOG_LEVEL_ERROR)
-                QMessageBox.warning(self, "خطای سرویس ترجمه", f"خطایی در راه‌اندازی مجدد سرویس ترجمه رخ داد: {e_restart_th}")
-        # *********************************************************************************
-
+        if self.translation_engine == "gemini":
+            if self.translation_handler and hasattr(self.translation_handler, "stop_all_translations"):
+                self._log(
+                    "تنظیمات ذخیره شد؛ راه‌اندازی مجدد موتور Gemini...",
+                    constants.LOG_LEVEL_INFO,
+                )
+                try:
+                    self.translation_handler.stop_all_translations()
+                    QTimer.singleShot(
+                        1000,
+                        self.translation_handler.start_service_and_connect,
+                    )
+                    self.status_bar.showMessage(
+                        "موتور Gemini برای اعمال تنظیمات مجدداً راه‌اندازی می‌شود...",
+                        5000,
+                    )
+                except Exception as error:
+                    self._log(
+                        f"خطا در راه‌اندازی مجدد Gemini: {error}",
+                        constants.LOG_LEVEL_ERROR,
+                    )
+                    QMessageBox.warning(
+                        self,
+                        "خطای سرویس ترجمه",
+                        f"خطایی در راه‌اندازی مجدد Gemini رخ داد: {error}",
+                    )
+        else:
+            # No local-model settings are editable in this dialog. Telegram and
+            # Gemini-only settings must not trigger an unnecessary model reload.
+            self._log(
+                "تنظیمات ذخیره شد؛ موتور محلی بدون تغییر فعال باقی می‌ماند.",
+                constants.LOG_LEVEL_INFO,
+            )
 
     # متدهای _phone_code_callback و _password_callback (بدون تغییر)
     async def _phone_code_callback(self):
@@ -2290,7 +2310,25 @@ def main():
     exit_code = 0
     try:
         with qtinter.using_asyncio_from_qt(): # بسیار مهم برای اجرای asyncio در کنار Qt
-            translator_app_ui = LocalTranslatorApp()
+            config_manager = ConfigManager(constants.APP_COMPANY, constants.APP_NAME)
+            last_engine = config_manager.get_setting(
+                "Translation",
+                "last_used_engine",
+                "gemini",
+                str,
+            )
+            engine_dialog = TranslationEngineDialog(last_used_engine=last_engine)
+            if engine_dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+
+            selected_engine = engine_dialog.selected_engine
+            config_manager.set_setting("Translation", "last_used_engine", selected_engine)
+            config_manager.save_all_settings()
+
+            translator_app_ui = LocalTranslatorApp(
+                config_manager=config_manager,
+                translation_engine=selected_engine,
+            )
             translator_app_ui.show()
             exit_code = app.exec()
     except Exception as e_main:
