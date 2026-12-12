@@ -57,26 +57,44 @@ class TranslationHandler(QObject):
         self._ws_connection: websockets.client.WebSocketClientProtocol | None = None
         self._listen_task: asyncio.Task | None = None
 
-        try:
-            self._ws_uri = self.config_manager.get_translation_service_websocket_uri()
-            self._node_script_path = self.config_manager.get_translation_service_node_script_path()
-            self._chrome_executable_path = self.config_manager.get_chrome_executable_path()
-            self._user_data_dir = self.config_manager.get_chrome_user_data_dir()
-            # جدید: خواندن chrome_profile_directory
-            self._chrome_profile_directory = self.config_manager.get_chrome_profile_directory()
-            self._node_executable_path = self.config_manager.get_node_executable_path()
-            self._max_concurrent_ws_requests = self.config_manager.get_max_concurrent_ws_requests()
-            self._log(f"Config loaded: WS_URI='{self._ws_uri}', NodeScript='{self._node_script_path}', MaxReq='{self._max_concurrent_ws_requests}', ChromeProfileDir='{self._chrome_profile_directory}'", constants.LOG_LEVEL_CONFIG_DETAIL)
-        except Exception as e_cfg:
-            self._log(f"CRITICAL Error reading initial configuration for TranslationHandler: {e_cfg}", constants.LOG_LEVEL_CRITICAL)
-            self._ws_uri = "ws://localhost:8080"
+        if self.engine == "gemini":
+            try:
+                self._ws_uri = self.config_manager.get_translation_service_websocket_uri()
+                self._node_script_path = self.config_manager.get_translation_service_node_script_path()
+                self._chrome_executable_path = self.config_manager.get_chrome_executable_path()
+                self._user_data_dir = self.config_manager.get_chrome_user_data_dir()
+                self._chrome_profile_directory = self.config_manager.get_chrome_profile_directory()
+                self._node_executable_path = self.config_manager.get_node_executable_path()
+                self._max_concurrent_ws_requests = self.config_manager.get_max_concurrent_ws_requests()
+                self._log(
+                    f"Gemini config loaded: WS_URI='{self._ws_uri}', "
+                    f"NodeScript='{self._node_script_path}', "
+                    f"MaxReq='{self._max_concurrent_ws_requests}', "
+                    f"ChromeProfileDir='{self._chrome_profile_directory}'",
+                    constants.LOG_LEVEL_CONFIG_DETAIL,
+                )
+            except Exception as e_cfg:
+                self._log(
+                    f"CRITICAL Error reading Gemini configuration: {e_cfg}",
+                    constants.LOG_LEVEL_CRITICAL,
+                )
+                self._ws_uri = "ws://localhost:8080"
+                self._node_script_path = ""
+                self._chrome_executable_path = ""
+                self._user_data_dir = ""
+                self._chrome_profile_directory = "Default"
+                self._node_executable_path = "node"
+                self._max_concurrent_ws_requests = 1
+                self.translation_status_update.emit("خطا در خواندن تنظیمات سرویس Gemini!")
+        else:
+            # Local inference is independent of Node.js, Chrome and WebSocket settings.
+            self._ws_uri = ""
             self._node_script_path = ""
             self._chrome_executable_path = ""
             self._user_data_dir = ""
-            self._chrome_profile_directory = "Default" # مقدار پیش‌فرض در صورت خطا
-            self._node_executable_path = "node"
+            self._chrome_profile_directory = ""
+            self._node_executable_path = ""
             self._max_concurrent_ws_requests = 1
-            self.translation_status_update.emit("خطا در خواندن تنظیمات سرویس ترجمه!")
 
         self._pending_requests = {}
         self._request_queue = deque()
@@ -87,10 +105,16 @@ class TranslationHandler(QObject):
         self._connection_retry_timer.timeout.connect(self.start_service_and_connect)
         self._active_ws_requests_count = 0
 
-        try:
-            self.async_loop = asyncio.get_running_loop()
-        except RuntimeError:
-            self._log("No running asyncio event loop found during __init__. This is critical for WebSocket functionality.", constants.LOG_LEVEL_CRITICAL)
+        if self.engine == "gemini":
+            try:
+                self.async_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                self._log(
+                    "No running asyncio event loop found during Gemini initialization.",
+                    constants.LOG_LEVEL_CRITICAL,
+                )
+                self.async_loop = None
+        else:
             self.async_loop = None
             
         self._initial_warm_up_command_sent = False
@@ -138,27 +162,33 @@ class TranslationHandler(QObject):
 
     def start_service_and_connect(self):
         """
-        Starts the Node.js service process (if not already running) and
-        initiates an asynchronous connection to the WebSocket server.
-        If the service is shutting down, this operation is aborted.
+        Starts the selected translation provider. Gemini uses Node.js/WebSocket;
+        local mode loads the GGUF model on a dedicated CPU worker thread.
         """
-        # به‌روزرسانی تنظیمات از config_manager هر بار قبل از شروع
-        self._ws_uri = self.config_manager.get_translation_service_websocket_uri()
-        self._node_script_path = self.config_manager.get_translation_service_node_script_path()
-        self._chrome_executable_path = self.config_manager.get_chrome_executable_path()
-        self._user_data_dir = self.config_manager.get_chrome_user_data_dir()
-        self._chrome_profile_directory = self.config_manager.get_chrome_profile_directory() # جدید: به‌روزرسانی در اینجا
-        self._node_executable_path = self.config_manager.get_node_executable_path()
-        self._max_concurrent_ws_requests = self.config_manager.get_max_concurrent_ws_requests()
-        self._log(f"Config REFRESHED: WS_URI='{self._ws_uri}', NodeScript='{self._node_script_path}', MaxReq='{self._max_concurrent_ws_requests}', ChromeProfileDir='{self._chrome_profile_directory}'", constants.LOG_LEVEL_CONFIG_DETAIL)
-
         # This method is also used after settings changes. A previous stop must
         # not permanently disable the handler.
         self._is_shutting_down = False
 
+        # Local mode must not read or depend on any Gemini/Node.js/Chrome settings.
         if self.engine == "local":
             self._start_local_model()
             return
+
+        # Refresh Gemini configuration before reconnecting the WebSocket provider.
+        self._ws_uri = self.config_manager.get_translation_service_websocket_uri()
+        self._node_script_path = self.config_manager.get_translation_service_node_script_path()
+        self._chrome_executable_path = self.config_manager.get_chrome_executable_path()
+        self._user_data_dir = self.config_manager.get_chrome_user_data_dir()
+        self._chrome_profile_directory = self.config_manager.get_chrome_profile_directory()
+        self._node_executable_path = self.config_manager.get_node_executable_path()
+        self._max_concurrent_ws_requests = self.config_manager.get_max_concurrent_ws_requests()
+        self._log(
+            f"Gemini config refreshed: WS_URI='{self._ws_uri}', "
+            f"NodeScript='{self._node_script_path}', "
+            f"MaxReq='{self._max_concurrent_ws_requests}', "
+            f"ChromeProfileDir='{self._chrome_profile_directory}'",
+            constants.LOG_LEVEL_CONFIG_DETAIL,
+        )
 
         if self._ws_connection is not None:
             self._log("WebSocket connection object exists. Assuming connected or attempting.", constants.LOG_LEVEL_DEBUG)
