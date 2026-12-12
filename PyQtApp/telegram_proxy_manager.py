@@ -349,7 +349,7 @@ class _SameHostRedirectHandler(urllib.request.HTTPRedirectHandler):
         )
 
 
-def _fetch_source(source: dict) -> tuple[dict, list[dict], int, str]:
+def _fetch_source(source: dict) -> tuple[dict, list[dict], int, int, str]:
     request = urllib.request.Request(
         source["url"],
         headers={
@@ -539,6 +539,7 @@ class ProxyOperationThread(QThread):
                     break
         finally:
             executor.shutdown(wait=True, cancel_futures=True)
+            self.scan_progress.emit(completed, total, 0)
 
         if winner:
             self.scan_completed.emit(winner, "اولین پروکسی دارای اتصال واقعی به تلگرام پیدا شد.")
