@@ -53,6 +53,25 @@ LOCAL_LLAMA_CPP_COMMIT = "56354d960f6da37d0de1d52f3cc5254b24298423"
 LOCAL_LLAMA_CPP_MINIMUM_COMMIT = "5a09582d80600fb5b0a8966e870061bddc8a3732"
 LOCAL_LLAMA_CPP_MARKER_FILENAME = ".teleranslate_llama_cpp_backend_commit"
 
+# Telegram automatic proxy discovery defaults (editable in Settings).
+DEFAULT_TELEGRAM_PROXY_SOURCES = [
+    {
+        "name": "monosans/proxy-list",
+        "protocol": "socks5",
+        "url": "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/socks5.txt",
+        "enabled": True,
+    },
+    {
+        "name": "ProxyScraper/ProxyScraper",
+        "protocol": "socks5",
+        "url": "https://raw.githubusercontent.com/ProxyScraper/ProxyScraper/main/socks5.txt",
+        "enabled": True,
+    },
+]
+TELEGRAM_PROXY_WORKERS = 16
+TELEGRAM_PROXY_HEALTH_INTERVAL_MS = 60_000
+TELEGRAM_PROXY_FAILURE_THRESHOLD = 3
+
 # --- ثابت‌های پیش‌فرض برای URLهای هر مسیر ترجمه (بدون تغییر) ---
 # این URLها توسط TranslationHandler به سرویس Node.js ارسال می‌شوند.
 DEFAULT_TRANS_URL_INCOMING_HIGH = "https://gemini.google.com/app/incoming_high_priority" # مثال: URL خاص

@@ -58,6 +58,7 @@ except ImportError as e:
 
 
 from .telegram_manager import TelegramManager, AuthenticationError, ProxyError, TelegramManagerError
+from .telegram_proxy_manager import TelegramProxyManager, build_telethon_proxy_config
 
 
 from .ui_components.top_bar_widget import TopBarWidget
@@ -157,7 +158,23 @@ class LocalTranslatorApp(QMainWindow):
             QMessageBox.critical(self, "خطای ماژول ترجمه", f"ماژول مدیریت ترجمه به درستی بارگذاری نشد: {e_th}\nقابلیت ترجمه غیرفعال خواهد بود.")
             # اگر Placeholder TranslationHandler استفاده شده، لاگ آن قبلاً چاپ شده است.
 
-        # 5. مقداردهی اولیه TelegramManager (بدون اتصال)
+        # 5. مدیر پروکسی تلگرام (مستقل از نشست پایدار Telethon)
+        self._auto_proxy_connect_pending = False
+        self._auto_proxy_reconnect_pending = False
+        self._telegram_reconfiguration_pending = False
+        self.telegram_proxy_manager = TelegramProxyManager(
+            self.config_manager,
+            logger_callback=self._log,
+            parent=self,
+        )
+        self.telegram_proxy_manager.status_changed.connect(self._handle_proxy_status)
+        self.telegram_proxy_manager.pool_updated.connect(self._handle_proxy_pool_updated)
+        self.telegram_proxy_manager.proxy_selected.connect(self._handle_auto_proxy_selected)
+        self.telegram_proxy_manager.scan_completed.connect(self._handle_auto_proxy_scan_completed)
+        self.telegram_proxy_manager.failover_requested.connect(self._handle_auto_proxy_failover_requested)
+        self.telegram_proxy_manager.shutdown_complete.connect(self._resume_close_after_proxy_shutdown)
+
+        # 6. مقداردهی اولیه TelegramManager (بدون اتصال)
         self.telegram_manager = None
         self._initialize_telegram_manager()
         if self.telegram_manager:
@@ -321,6 +338,190 @@ class LocalTranslatorApp(QMainWindow):
             self.input_area_widget.set_enabled_input(False)
 
 
+    def _get_telegram_api_credentials(self):
+        api_id = self.config_manager.get_setting("Telegram", "api_id", "", str).strip()
+        api_hash = self.config_manager.get_setting("Telegram", "api_hash", "", str).strip()
+        phone_number = self.config_manager.get_setting("Telegram", "phone_number", "", str).strip()
+        return api_id, api_hash, phone_number
+
+    @pyqtSlot(str)
+    def _handle_proxy_status(self, message: str):
+        self.statusBar().showMessage(str(message), 15_000)
+
+    @pyqtSlot(int, int, str)
+    def _handle_proxy_pool_updated(self, count: int, source_count: int, message: str):
+        if self._auto_proxy_connect_pending:
+            if count > 0:
+                api_id, api_hash, _ = self._get_telegram_api_credentials()
+                self.telegram_proxy_manager.refresh_proxies(api_id, api_hash)
+            else:
+                self._auto_proxy_connect_pending = False
+                self.telegram_connection_status_signal.emit("هیچ پروکسی معتبری در منابع دریافت نشد.")
+
+    @pyqtSlot(dict)
+    def _handle_auto_proxy_selected(self, endpoint: dict):
+        if self.config_manager.get_telegram_proxy_mode() != "automatic":
+            return
+        if self.telegram_manager and self.telegram_manager.is_connected():
+            self._auto_proxy_connect_pending = True
+            self._auto_proxy_reconnect_pending = True
+            self.telegram_connection_status_signal.emit(
+                f"پروکسی جدید {endpoint.get('host')}:{endpoint.get('port')} انتخاب شد؛ "
+                "در حال تعویض امن اتصال تلگرام..."
+            )
+            asyncio.create_task(self._switch_connected_session_to_selected_proxy(endpoint))
+            return
+        asyncio.create_task(self._apply_selected_auto_proxy(endpoint))
+
+    async def _switch_connected_session_to_selected_proxy(self, endpoint: dict):
+        self.telegram_proxy_manager.stop_health_monitor()
+        previous = self.telegram_manager
+        if previous is not None:
+            try:
+                await previous.disconnect()
+            except Exception as error:
+                self._auto_proxy_connect_pending = False
+                self._auto_proxy_reconnect_pending = False
+                self.telegram_connection_status_signal.emit(
+                    "اتصال قبلی تلگرام به‌طور امن بسته نشد؛ تعویض پروکسی متوقف شد."
+                )
+                self._log(
+                    f"تعویض پروکسی به دلیل بسته‌نشدن session متوقف شد: {type(error).__name__}",
+                    constants.LOG_LEVEL_ERROR,
+                )
+                return
+        self.telegram_manager = None
+        self._initialize_telegram_manager()
+        if self.telegram_manager is None:
+            self._auto_proxy_connect_pending = False
+            self._auto_proxy_reconnect_pending = False
+            self.telegram_connection_status_signal.emit("پروکسی جدید انتخاب شد، اما TelegramManager آماده نیست.")
+            return
+        self._auto_proxy_connect_pending = False
+        self._auto_proxy_reconnect_pending = False
+        await self._connect_to_telegram_async(auto_proxy_attempt=True)
+
+    async def _apply_selected_auto_proxy(self, endpoint: dict):
+        previous = self.telegram_manager
+        if previous is not None:
+            try:
+                await previous.disconnect()
+            except Exception as error:
+                self._auto_proxy_connect_pending = False
+                self._auto_proxy_reconnect_pending = False
+                self.telegram_connection_status_signal.emit(
+                    "نشست قبلی تلگرام بسته نشد؛ برای جلوگیری از تداخل session، پروکسی جدید اعمال نشد."
+                )
+                self._log(
+                    f"بستن نشست قبلی قبل از اعمال پروکسی جدید ناموفق بود: {type(error).__name__}",
+                    constants.LOG_LEVEL_ERROR,
+                )
+                return
+        self.telegram_manager = None
+        self._initialize_telegram_manager()
+        if self.telegram_manager is None:
+            self._auto_proxy_connect_pending = False
+            self._auto_proxy_reconnect_pending = False
+            self.telegram_connection_status_signal.emit("پروکسی انتخاب شد، اما مدیر تلگرام آماده نیست.")
+            return
+        if self._auto_proxy_connect_pending or self._auto_proxy_reconnect_pending:
+            self._auto_proxy_connect_pending = False
+            self._auto_proxy_reconnect_pending = False
+            self.telegram_connection_status_signal.emit(
+                f"پروکسی {endpoint.get('host')}:{endpoint.get('port')} انتخاب شد؛ در حال اتصال واقعی..."
+            )
+            await self._connect_to_telegram_async(auto_proxy_attempt=True)
+
+    async def _reinitialize_and_connect_auto_proxy(self):
+        previous = self.telegram_manager
+        if previous is not None:
+            try:
+                await previous.disconnect()
+            except Exception as error:
+                self.telegram_connection_status_signal.emit(
+                    "نشست قبلی بسته نشد؛ اتصال با پروکسی جدید شروع نشد."
+                )
+                self._log(
+                    f"بستن نشست قبلی برای اتصال مجدد ناموفق بود: {type(error).__name__}",
+                    constants.LOG_LEVEL_ERROR,
+                )
+                return
+        self.telegram_manager = None
+        self._initialize_telegram_manager()
+        if self.telegram_manager is not None:
+            await self._connect_to_telegram_async(auto_proxy_attempt=True)
+
+    @pyqtSlot(bool, str)
+    def _handle_auto_proxy_scan_completed(self, success: bool, message: str):
+        if success:
+            return
+        if self._auto_proxy_connect_pending or self._auto_proxy_reconnect_pending:
+            self._auto_proxy_connect_pending = False
+            self._auto_proxy_reconnect_pending = False
+            self.telegram_connection_status_signal.emit("پروکسی متصل پیدا نشد؛ اتصال مستقیم انجام نمی‌شود.")
+            QMessageBox.warning(
+                self,
+                "پروکسی تلگرام پیدا نشد",
+                f"{message}\n\nبرای جلوگیری از اتصال مستقیم ناخواسته، اتصال تلگرام متوقف شد.",
+            )
+
+    @pyqtSlot(dict)
+    def _handle_auto_proxy_failover_requested(self, failed_endpoint: dict):
+        if self.config_manager.get_telegram_proxy_mode() != "automatic":
+            return
+        self._auto_proxy_connect_pending = True
+        self._auto_proxy_reconnect_pending = True
+        asyncio.create_task(self._disconnect_and_scan_auto_proxy())
+
+    async def _disconnect_and_scan_auto_proxy(self):
+        self.telegram_proxy_manager.stop_health_monitor()
+        previous = self.telegram_manager
+        if previous is not None:
+            try:
+                await previous.disconnect()
+            except Exception as error:
+                self._auto_proxy_connect_pending = False
+                self._auto_proxy_reconnect_pending = False
+                self.telegram_connection_status_signal.emit(
+                    "نشست قبلی تلگرام بسته نشد؛ failover متوقف شد تا session هم‌زمان باز نشود."
+                )
+                self._log(
+                    f"قطع اتصال نشست قبل از failover ناموفق بود: {type(error).__name__}",
+                    constants.LOG_LEVEL_ERROR,
+                )
+                return
+        self.telegram_manager = None
+        api_id, api_hash, _ = self._get_telegram_api_credentials()
+        self.telegram_proxy_manager.refresh_proxies(api_id, api_hash)
+
+    async def _handle_auto_proxy_connection_failure(self, error):
+        self._log(
+            f"پروکسی منتخب در اتصال واقعی Telethon رد شد: {type(error).__name__}: {error}",
+            constants.LOG_LEVEL_WARN,
+        )
+        self.telegram_proxy_manager.stop_health_monitor()
+        previous = self.telegram_manager
+        if previous is not None:
+            try:
+                await previous.disconnect()
+            except Exception as disconnect_error:
+                self._auto_proxy_connect_pending = False
+                self.telegram_connection_status_signal.emit(
+                    "نشست قبلی بسته نشد؛ برای جلوگیری از تداخل session، جست‌وجوی جایگزین متوقف شد."
+                )
+                self._log(
+                    f"بستن کلاینت قبلی قبل از رد پروکسی ناموفق بود: "
+                    f"{type(disconnect_error).__name__}",
+                    constants.LOG_LEVEL_ERROR,
+                )
+                return
+        self.telegram_manager = None
+        self.telegram_user_info_signal.emit(False, "")
+        self._auto_proxy_connect_pending = True
+        self.telegram_proxy_manager.reject_active_proxy(str(error))
+        api_id, api_hash, _ = self._get_telegram_api_credentials()
+        self.telegram_proxy_manager.refresh_proxies(api_id, api_hash)
+
     def _initialize_telegram_manager(self):
         """مقداردهی اولیه TelegramManager بر اساس تنظیمات فعلی. اتصال برقرار نمی‌کند."""
         try:
@@ -336,41 +537,54 @@ class LocalTranslatorApp(QMainWindow):
             api_id = int(api_id_str) # تبدیل به int پس از بررسی عدم خالی بودن
             
             proxy_config_dict = None
-            proxy_is_enabled = self.config_manager.get_setting("TelegramProxy", "enabled", False, bool)
-            if proxy_is_enabled:
-                proxy_type = self.config_manager.get_setting("TelegramProxy","type", "socks5", str).lower() # اطمینان از حروف کوچک
-                proxy_addr = self.config_manager.get_setting("TelegramProxy","address", "127.0.0.1", str)
-                proxy_port_str = self.config_manager.get_setting("TelegramProxy","port", "1080", str)
-                proxy_username = self.config_manager.get_setting("TelegramProxy","username", "", str)
-                proxy_password = self.config_manager.get_setting("TelegramProxy","password", "", str)
-                if proxy_addr.strip() and proxy_port_str.strip():
-                    try:
-                        proxy_port = int(proxy_port_str)
-                        if not (1 <= proxy_port <= 65535): raise ValueError("پورت پروکسی خارج از محدوده ۱-۶۵۵۳۵ است")
-                        
-                        # تبدیل نوع پروکسی به چیزی که Telethon انتظار دارد (رشته یا tuple/dict)
-                        # Telethon از 'socks4', 'socks5', 'http' پشتیبانی می‌کند.
-                        # MTProto proxy از طریق ('mtproxy', host, port, secret) تنظیم می‌شود که اینجا پوشش داده نشده.
-                        if proxy_type not in ['socks4', 'socks5', 'http']:
-                            self._log(f"نوع پروکسی '{proxy_type}' پشتیبانی نمی‌شود. از socks5 به عنوان پیش‌فرض استفاده می‌شود.", constants.LOG_LEVEL_WARN)
-                            proxy_type_for_telethon = 'socks5'
-                        else:
-                            proxy_type_for_telethon = proxy_type
-
-                        proxy_config_dict = {
-                            'proxy_type': proxy_type_for_telethon,
-                            'addr': proxy_addr,
-                            'port': proxy_port
-                        }
-                        if proxy_username.strip(): proxy_config_dict['username'] = proxy_username
-                        if proxy_password: proxy_config_dict['password'] = proxy_password # Telethon خودش مدیریت می‌کند اگر خالی باشد
-                        self._log(f"پروکسی تلگرام فعال شد: {proxy_type_for_telethon}://{proxy_addr}:{proxy_port}", constants.LOG_LEVEL_INFO)
-                    except ValueError as ve:
-                        self._log(f"پورت پروکسی نامعتبر: '{proxy_port_str}'. خطا: {ve}. پروکسی نادیده گرفته می‌شود.", constants.LOG_LEVEL_ERROR)
-                else:
-                    self._log("آدرس یا پورت پروکسی برای تلگرام ناقص است. پروکسی نادیده گرفته می‌شود.", constants.LOG_LEVEL_WARN)
+            proxy_mode = self.config_manager.get_telegram_proxy_mode()
+            if proxy_mode == "automatic":
+                active_proxy = self.config_manager.get_telegram_proxy_active()
+                if not active_proxy:
+                    self._log(
+                        "حالت پروکسی خودکار فعال است، اما هنوز پروکسی تأییدشده‌ای انتخاب نشده؛ "
+                        "اتصال مستقیم غیرفعال می‌ماند.",
+                        constants.LOG_LEVEL_WARN,
+                    )
+                    self.telegram_manager = None
+                    return
+                proxy_config_dict = build_telethon_proxy_config(
+                    active_proxy.get("protocol", "socks5"),
+                    active_proxy.get("host", ""),
+                    active_proxy.get("port", 0),
+                )
+                self._log(
+                    f"پروکسی خودکار منتخب: {active_proxy.get('host')}:{active_proxy.get('port')}",
+                    constants.LOG_LEVEL_INFO,
+                )
             else:
-                self._log("پروکسی تلگرام غیرفعال است.", constants.LOG_LEVEL_DEBUG)
+                proxy_is_enabled = self.config_manager.get_setting("TelegramProxy", "enabled", False, bool)
+                if proxy_is_enabled:
+                    proxy_type = self.config_manager.get_setting("TelegramProxy", "type", "socks5", str).lower()
+                    proxy_addr = self.config_manager.get_setting("TelegramProxy", "address", "", str).strip()
+                    proxy_port_str = self.config_manager.get_setting("TelegramProxy", "port", "", str).strip()
+                    proxy_username = self.config_manager.get_setting("TelegramProxy", "username", "", str)
+                    proxy_password = self.config_manager.get_setting("TelegramProxy", "password", "", str)
+                    if not proxy_addr or not proxy_port_str:
+                        self._log(
+                            "پروکسی دستی فعال است، اما آدرس یا پورت خالی است؛ اتصال مستقیم انجام نمی‌شود.",
+                            constants.LOG_LEVEL_ERROR,
+                        )
+                        self.telegram_manager = None
+                        return
+                    proxy_config_dict = build_telethon_proxy_config(
+                        proxy_type,
+                        proxy_addr,
+                        int(proxy_port_str),
+                        proxy_username,
+                        proxy_password,
+                    )
+                    self._log(
+                        f"پروکسی دستی فعال شد: {proxy_type}://{proxy_addr}:{int(proxy_port_str)}",
+                        constants.LOG_LEVEL_INFO,
+                    )
+                else:
+                    self._log("پروکسی دستی غیرفعال است؛ اتصال مستقیم مطابق تنظیمات دستی مجاز است.", constants.LOG_LEVEL_DEBUG)
 
             # ایجاد session_name از نام برنامه
             session_file_name = f"{constants.APP_NAME.lower().replace(' ', '_')}_telegram.session"
@@ -610,6 +824,27 @@ class LocalTranslatorApp(QMainWindow):
     # (کد این بخش‌ها از نسخه قبلی شما کپی شده و بدون تغییر عمده باقی می‌ماند)
     @pyqtSlot()
     def _handle_connect_disconnect_telegram(self):
+        if self._telegram_reconfiguration_pending:
+            self.telegram_connection_status_signal.emit("در حال اعمال تنظیمات جدید تلگرام؛ کمی صبر کنید.")
+            return
+        if self.config_manager.get_telegram_proxy_mode() == "automatic" and not self.telegram_manager:
+            api_id, api_hash, phone_number = self._get_telegram_api_credentials()
+            if not api_id.isdigit() or not api_hash or not phone_number:
+                QMessageBox.warning(
+                    self,
+                    "تنظیمات تلگرام ناقص است",
+                    "برای انتخاب و آزمایش پروکسی، ابتدا API ID، API Hash و شماره تلفن را در تنظیمات تکمیل کنید.",
+                )
+                self._open_settings_dialog()
+                return
+            self._auto_proxy_connect_pending = True
+            self.telegram_connection_status_signal.emit("در حال آماده‌سازی پروکسی خودکار تلگرام...")
+            if self.telegram_proxy_manager.get_pool_count() == 0:
+                self.telegram_proxy_manager.fetch_proxies()
+            else:
+                self.telegram_proxy_manager.refresh_proxies(api_id, api_hash)
+            return
+
         if not self.telegram_manager:
             self._log("TelegramManager مقداردهی اولیه نشده است. بررسی تنظیمات...", constants.LOG_LEVEL_ERROR)
             QMessageBox.warning(self, "خطای تلگرام", "مدیر تلگرام به درستی مقداردهی اولیه نشده. لطفاً تنظیمات API تلگرام را بررسی کنید.")
@@ -619,6 +854,14 @@ class LocalTranslatorApp(QMainWindow):
                                      "اطلاعات لازم برای اتصال به تلگرام در تنظیمات یافت نشد. آیا مایلید به صفحه تنظیمات بروید؟",
                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes)
             if reply == QMessageBox.StandardButton.Yes: self._open_settings_dialog()
+            return
+
+        if (
+            self.config_manager.get_telegram_proxy_mode() == "automatic"
+            and self.telegram_manager
+            and not self.telegram_manager.is_connected()
+        ):
+            asyncio.create_task(self._reinitialize_and_connect_auto_proxy())
             return
 
         if self.telegram_manager.is_connected():
@@ -631,6 +874,8 @@ class LocalTranslatorApp(QMainWindow):
             asyncio.create_task(self._connect_to_telegram_async())
 
     async def _disconnect_from_telegram_async(self):
+        if self.telegram_proxy_manager:
+            self.telegram_proxy_manager.stop_health_monitor()
         if self.telegram_manager:
             try:
                 await self.telegram_manager.disconnect()
@@ -654,7 +899,7 @@ class LocalTranslatorApp(QMainWindow):
             self.telegram_connection_status_signal.emit("مدیر تلگرام ناموجود")
 
 
-    async def _connect_to_telegram_async(self):
+    async def _connect_to_telegram_async(self, auto_proxy_attempt: bool = False):
         if not self.telegram_manager:
             self.telegram_connection_status_signal.emit("مدیر تلگرام نامعتبر")
             self.telegram_user_info_signal.emit(False, "")
@@ -669,6 +914,9 @@ class LocalTranslatorApp(QMainWindow):
                 me = await self.telegram_manager.get_me()
                 username = me.username if me and hasattr(me, 'username') and me.username else (me.first_name if me and hasattr(me, 'first_name') else "کاربر")
                 self._log(f"اتصال به تلگرام موفقیت آمیز بود. کاربر: {username}", constants.LOG_LEVEL_SUCCESS)
+                if self.config_manager.get_telegram_proxy_mode() == "automatic":
+                    api_id, api_hash, _ = self._get_telegram_api_credentials()
+                    self.telegram_proxy_manager.start_health_monitor(api_id, api_hash)
                 self.telegram_connection_status_signal.emit(f"متصل به عنوان: {username}")
                 self.telegram_user_info_signal.emit(True, username)
                 self._log("اتصال موفق. شروع واکشی لیست چت‌ها از API...", constants.LOG_LEVEL_INFO)
@@ -696,6 +944,16 @@ class LocalTranslatorApp(QMainWindow):
             self.telegram_user_info_signal.emit(False, "")
             QMessageBox.critical(self, "خطای احراز هویت تلگرام", str(e))
         except (ConnectionError, TelegramManagerError, ProxyError) as e_conn:
+            if (
+                self.config_manager.get_telegram_proxy_mode() == "automatic"
+                and isinstance(e_conn, ProxyError)
+                and self.telegram_proxy_manager.get_active_proxy()
+            ):
+                asyncio.create_task(self._handle_auto_proxy_connection_failure(e_conn))
+                self.telegram_connection_status_signal.emit(
+                    "پروکسی منتخب در اتصال واقعی ناموفق بود؛ در حال یافتن جایگزین..."
+                )
+                return
             error_type_name = type(e_conn).__name__
             self._log(f"خطای {error_type_name} در اتصال به تلگرام: {e_conn}", constants.LOG_LEVEL_ERROR)
             self.telegram_connection_status_signal.emit(f"خطای {error_type_name}: {str(e_conn)[:50]}...")
@@ -1983,8 +2241,11 @@ class LocalTranslatorApp(QMainWindow):
     # متد _open_settings_dialog (بدون تغییر، از SettingsDialog به‌روز شده استفاده می‌کند)
     def _open_settings_dialog(self):
         self._log("باز کردن دیالوگ تنظیمات...", constants.LOG_LEVEL_INFO)
-        # SettingsDialog حالا باید تنظیمات جدید را مدیریت کند
-        dialog = SettingsDialog(config_manager=self.config_manager, parent=self)
+        dialog = SettingsDialog(
+            config_manager=self.config_manager,
+            parent=self,
+            proxy_controller=self.telegram_proxy_manager,
+        )
         # قطع اتصال سیگنال قبلی (اگر وجود داشته باشد) برای جلوگیری از چندبار اتصال
         try:
             dialog.settings_saved_signal.disconnect(self._handle_settings_saved)
@@ -1998,34 +2259,21 @@ class LocalTranslatorApp(QMainWindow):
     def _handle_settings_saved(self):
         self._log("تنظیمات ذخیره شد. بررسی نیاز به اعمال تغییرات...", constants.LOG_LEVEL_CONFIG)
         
-        # بررسی تغییرات در تنظیمات تلگرام و راه‌اندازی مجدد TelegramManager در صورت نیاز
-        # (این بخش از کد شما بدون تغییر باقی می‌ماند)
-        prev_tg_manager = self.telegram_manager
-        is_prev_tg_connected = False
-        if prev_tg_manager and prev_tg_manager.is_connected():
-            is_prev_tg_connected = True
-            self._log("تنظیمات تلگرام تغییر کرده و کلاینت متصل است. ابتدا قطع اتصال...", constants.LOG_LEVEL_INFO)
-            asyncio.create_task(prev_tg_manager.disconnect()) 
-            self.telegram_user_info_signal.emit(False, "")
-            self.telegram_connection_status_signal.emit("تنظیمات تلگرام تغییر کرد، در حال قطع اتصال...")
-
-        self._log("مقداردهی مجدد TelegramManager با تنظیمات جدید...", constants.LOG_LEVEL_INFO)
-        self.telegram_manager = None 
-        self._initialize_telegram_manager() 
-
-        if self.telegram_manager:
-            self._log("TelegramManager با تنظیمات جدید مقداردهی اولیه شد.", constants.LOG_LEVEL_INFO)
-            self.telegram_user_info_signal.emit(False, "") 
-            if is_prev_tg_connected: 
-                 self.telegram_connection_status_signal.emit("تنظیمات تلگرام به‌روز شد. لطفاً مجدد متصل شوید.")
-                 QMessageBox.information(self, "تنظیمات تلگرام به‌روز شد", "تنظیمات اتصال تلگرام تغییر کرده است. لطفاً برای اعمال کامل، مجدداً به تلگرام متصل شوید.")
-            else: 
-                self.telegram_connection_status_signal.emit("آماده اتصال (با تنظیمات جدید تلگرام)")
-        elif prev_tg_manager and not self.telegram_manager: 
-            self._log("TelegramManager پس از به‌روزرسانی تنظیمات، مقداردهی نشد (احتمالا تنظیمات تلگرام ناقص).", constants.LOG_LEVEL_WARN)
-            self.telegram_user_info_signal.emit(False, "")
-            self.telegram_connection_status_signal.emit("تنظیمات تلگرام ناقص یا نامعتبر")
-            QMessageBox.warning(self, "تنظیمات تلگرام ناقص", "تنظیمات جدید تلگرام ناقص یا نامعتبر است. اتصال به تلگرام ممکن نیست.")
+        # تنظیمات جدید ممکن است حالت پروکسی را تغییر داده باشند.
+        if self.telegram_proxy_manager:
+            self.telegram_proxy_manager.stop_health_monitor()
+        previous_manager = self.telegram_manager
+        was_connected = bool(previous_manager and previous_manager.is_connected())
+        self.telegram_manager = None
+        self._telegram_reconfiguration_pending = True
+        self.telegram_user_info_signal.emit(False, "")
+        self.telegram_connection_status_signal.emit("در حال اعمال تنظیمات جدید تلگرام...")
+        asyncio.create_task(
+            self._finish_telegram_settings_reconfiguration(
+                previous_manager,
+                was_connected,
+            )
+        )
 
         if self.translation_engine == "gemini":
             if self.translation_handler and hasattr(self.translation_handler, "stop_all_translations"):
@@ -2060,6 +2308,55 @@ class LocalTranslatorApp(QMainWindow):
                 "تنظیمات ذخیره شد؛ موتور محلی بدون تغییر فعال باقی می‌ماند.",
                 constants.LOG_LEVEL_INFO,
             )
+
+    async def _finish_telegram_settings_reconfiguration(
+        self,
+        previous_manager,
+        was_connected: bool,
+    ):
+        try:
+            if previous_manager is not None:
+                await previous_manager.disconnect()
+        except Exception as error:
+            self.telegram_manager = previous_manager
+            self._telegram_reconfiguration_pending = False
+            self.telegram_connection_status_signal.emit(
+                "نشست قبلی تلگرام بسته نشد؛ تنظیمات جدید اعمال نشد تا session آسیب نبیند."
+            )
+            self._log(
+                f"قطع نشست قبلی هنگام اعمال تنظیمات ناموفق بود: {type(error).__name__}",
+                constants.LOG_LEVEL_ERROR,
+            )
+            QMessageBox.critical(
+                self,
+                "خطا در اعمال تنظیمات تلگرام",
+                "نشست قبلی به‌طور امن بسته نشد؛ برنامه را نبندید و دوباره تلاش کنید.",
+            )
+            return
+
+        self.telegram_manager = None
+        self._initialize_telegram_manager()
+        self._telegram_reconfiguration_pending = False
+
+        if self.telegram_manager:
+            self._log("TelegramManager با تنظیمات جدید مقداردهی اولیه شد.", constants.LOG_LEVEL_INFO)
+            self.telegram_connection_status_signal.emit(
+                "تنظیمات تلگرام اعمال شد؛ برای اتصال مجدد اقدام کنید."
+                if was_connected
+                else "آماده اتصال با تنظیمات جدید."
+            )
+        elif self.config_manager.get_telegram_proxy_mode() == "automatic":
+            self.telegram_connection_status_signal.emit(
+                "حالت پروکسی خودکار آماده است؛ برای واکشی/آزمایش پروکسی دکمه اتصال را بزنید."
+            )
+        else:
+            self.telegram_connection_status_signal.emit("تنظیمات تلگرام ناقص یا نامعتبر است.")
+            if previous_manager is not None:
+                QMessageBox.warning(
+                    self,
+                    "تنظیمات تلگرام ناقص",
+                    "تنظیمات جدید تلگرام ناقص یا نامعتبر است.",
+                )
 
     # متدهای _phone_code_callback و _password_callback (بدون تغییر)
     async def _phone_code_callback(self):
@@ -2169,7 +2466,17 @@ class LocalTranslatorApp(QMainWindow):
                     event.ignore()
                     return
 
-        # 2. قطع اتصال تلگرام (اگر متصل است)
+        # 2. توقف امن عملیات مدیر پروکسی و Workerهای آزمایش
+        if self.telegram_proxy_manager and not self.telegram_proxy_manager.shutdown():
+            self._close_pending = True
+            self.setEnabled(False)
+            self.statusBar().showMessage(
+                "عملیات پروکسی در حال خاتمه امن است؛ برنامه پس از پایان آن بسته می‌شود."
+            )
+            event.ignore()
+            return
+
+        # 3. قطع اتصال تلگرام (اگر متصل است)
         if self.telegram_manager and self.telegram_manager.is_connected():
             self._log("قطع اتصال از تلگرام هنگام خروج...", constants.LOG_LEVEL_INFO)
             try:
@@ -2198,6 +2505,12 @@ class LocalTranslatorApp(QMainWindow):
         self._log("پاکسازی منابع کامل شد. برنامه اکنون بسته می‌شود.", constants.LOG_LEVEL_APP_LIFECYCLE)
         event.accept() # پذیرش رویداد بسته شدن و خروج از برنامه
     # *********************************************************************************
+
+    @pyqtSlot()
+    def _resume_close_after_proxy_shutdown(self):
+        if self._close_pending:
+            self._close_pending = False
+            QTimer.singleShot(0, self.close)
 
     # متد _register_telegram_event_handlers (بدون تغییر)
     def _register_telegram_event_handlers(self):

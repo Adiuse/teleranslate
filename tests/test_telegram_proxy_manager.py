@@ -1,0 +1,112 @@
+import unittest
+
+from PyQtApp.telegram_proxy_manager import (
+    default_proxy_sources,
+    parse_proxy_source,
+    proxy_endpoint_key,
+    sanitize_proxy_pool,
+    validate_proxy_sources,
+)
+
+
+class TelegramProxyParsingTests(unittest.TestCase):
+    def test_default_sources_are_valid_and_use_raw_github(self):
+        valid, message, sources = validate_proxy_sources(default_proxy_sources())
+        self.assertTrue(valid, message)
+        self.assertEqual(len(sources), 2)
+        self.assertTrue(all(source["protocol"] == "socks5" for source in sources))
+
+    def test_rejects_non_github_or_insecure_source_urls(self):
+        invalid_sources = [
+            {"name": "http", "protocol": "socks5", "url": "http://raw.githubusercontent.com/a/b/main/p.txt"},
+            {"name": "external", "protocol": "socks5", "url": "https://example.com/proxies.txt"},
+            {"name": "credentials", "protocol": "socks5", "url": "https://user:pass@raw.githubusercontent.com/a/b/main/p.txt"},
+        ]
+        for source in invalid_sources:
+            valid, _, _ = validate_proxy_sources([source])
+            self.assertFalse(valid)
+
+    def test_rejects_malformed_url_port_without_raising(self):
+        source = {
+            "name": "bad-port",
+            "protocol": "socks5",
+            "url": "https://raw.githubusercontent.com:99999/a/b/main/proxies.txt",
+            "enabled": True,
+        }
+        valid, _, _ = validate_proxy_sources([source])
+        self.assertFalse(valid)
+
+    def test_rejects_duplicate_source_names_and_urls(self):
+        source = default_proxy_sources()[0]
+        duplicate_name = dict(source, url="https://raw.githubusercontent.com/other/repo/main/proxies.txt")
+        duplicate_url = dict(source, name="another-name")
+        self.assertFalse(validate_proxy_sources([source, duplicate_name])[0])
+        self.assertFalse(validate_proxy_sources([source, duplicate_url])[0])
+
+    def test_parses_host_port_and_socks5_url_and_deduplicates(self):
+        source = {
+            "name": "unit-test",
+            "protocol": "socks5",
+            "url": "https://raw.githubusercontent.com/test/test/main/proxies.txt",
+            "enabled": True,
+        }
+        text = """
+# public proxy list
+8.8.8.8:1080
+socks5://8.8.8.8:1080
+example.org:9050
+bad-host:99999
+socks4://wrong-scheme:1080
+user:pass@host.example:1080
+"""
+        proxies, rejected = parse_proxy_source(text, source)
+        self.assertEqual(len(proxies), 2)
+        self.assertGreaterEqual(rejected, 3)
+        self.assertEqual(
+            {proxy_endpoint_key(item) for item in proxies},
+            {
+                ("socks5", "8.8.8.8", 1080),
+                ("socks5", "example.org", 9050),
+            },
+        )
+
+    def test_parses_bracketed_ipv6(self):
+        source = {"name": "ipv6", "protocol": "socks5"}
+        proxies, rejected = parse_proxy_source("[2606:4700:4700::1111]:1080", source)
+        self.assertEqual(rejected, 0)
+        self.assertEqual(len(proxies), 1)
+        self.assertEqual(proxies[0]["host"], "2606:4700:4700::1111")
+
+    def test_pool_sanitizer_removes_private_invalid_and_duplicate_entries(self):
+        pool = [
+            {"protocol": "socks5", "host": "8.8.8.8", "port": 1080, "source": "a"},
+            {"protocol": "socks5", "host": "8.8.8.8", "port": 1080, "source": "b"},
+            {"protocol": "socks5", "host": "127.0.0.1", "port": 1080, "source": "a"},
+            {"protocol": "mtproto", "host": "8.8.4.4", "port": 443, "source": "a"},
+            {"protocol": "socks5", "host": "8.8.4.4", "port": 70000, "source": "a"},
+        ]
+        sanitized = sanitize_proxy_pool(pool)
+        self.assertEqual(len(sanitized), 1)
+        self.assertEqual(sanitized[0]["host"], "8.8.8.8")
+
+    def test_private_and_loopback_ip_literals_are_rejected(self):
+        source = {"name": "private", "protocol": "socks5"}
+        proxies, rejected = parse_proxy_source(
+            "127.0.0.1:1080\n10.0.0.1:1080\n192.168.1.1:1080",
+            source,
+        )
+        self.assertEqual(proxies, [])
+        self.assertEqual(rejected, 3)
+
+    def test_invalid_host_and_empty_lines_are_ignored(self):
+        source = {"name": "invalid", "protocol": "socks5"}
+        proxies, rejected = parse_proxy_source(
+            "\n# comment\nnot a proxy\nbad host:1080\nhost.example:0\n",
+            source,
+        )
+        self.assertEqual(proxies, [])
+        self.assertGreaterEqual(rejected, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

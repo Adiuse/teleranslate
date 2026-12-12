@@ -42,10 +42,18 @@ class TelegramManager:
         self.proxy_config = proxy_config
         self.me_user_id = None
 
-        self._log_message(f"Initializing - API_ID: {self.api_id}, Phone: {self.phone_number}, Session: {self.session_name}, Proxy: {self.proxy_config}", constants.LOG_LEVEL_INFO)
+        proxy_summary = self._proxy_log_summary()
+        self._log_message(
+            f"Initializing - API_ID: {self.api_id}, Phone: {self.phone_number}, "
+            f"Session: {self.session_name}, Proxy: {proxy_summary}",
+            constants.LOG_LEVEL_INFO,
+        )
 
-        if self.proxy_config and 'proxy_type' not in self.proxy_config:
-            self._log_message("Proxy config provided but 'proxy_type' key is missing. Telethon might default or fail.", constants.LOG_LEVEL_WARN)
+        if isinstance(self.proxy_config, dict) and "proxy_type" not in self.proxy_config:
+            self._log_message(
+                "Proxy config provided but 'proxy_type' key is missing.",
+                constants.LOG_LEVEL_WARN,
+            )
 
         try:
             # base_logger را None یا یک لاگر سازگار با Telethon قرار می‌دهیم
@@ -66,6 +74,19 @@ class TelegramManager:
 
         self._is_connected = False
         self._loop = None
+
+    def _proxy_log_summary(self) -> str:
+        if not self.proxy_config:
+            return "disabled"
+        if isinstance(self.proxy_config, dict):
+            protocol = str(self.proxy_config.get("proxy_type", "unknown"))
+            host = str(self.proxy_config.get("addr", "unknown"))
+            port = str(self.proxy_config.get("port", "unknown"))
+            return f"{protocol}://{host}:{port} (credentials redacted)"
+        if isinstance(self.proxy_config, (tuple, list)) and len(self.proxy_config) >= 3:
+            proxy_type, host, port = self.proxy_config[:3]
+            return f"type={proxy_type}, host={host}, port={port} (credentials redacted)"
+        return "configured (details redacted)"
 
     def _log_message(self, message: str, level: str):
         """متد داخلی برای استفاده از logger_callback."""
@@ -185,20 +206,35 @@ class TelegramManager:
              await self.disconnect()
              raise AuthenticationError(f"Invalid session or auth key ({type(e).__name__}). Please try restarting or re-logging in.")
         except (errors.RpcCallFailError, asyncio.TimeoutError) as e:
-            self._log_message(f"Telethon connection/RPC error: {type(e).__name__}: {e}", constants.LOG_LEVEL_ERROR)
+            self._log_message(
+                f"Telethon connection/RPC error: {type(e).__name__}: {e}",
+                constants.LOG_LEVEL_ERROR,
+            )
             self._is_connected = False
-            if "proxy" in str(e).lower():
-                 raise ProxyError(f"Proxy communication error: {e}") from e
+            if self.proxy_config:
+                raise ProxyError(
+                    f"Telegram DC connection failed through the configured proxy: {type(e).__name__}"
+                ) from e
             raise ConnectionError(f"Telegram connection/RPC failed: {e}") from e
         except ConnectionError as e:
             self._log_message(f"Connection error occurred: {e}", constants.LOG_LEVEL_ERROR)
-            self._is_connected = False; raise
+            self._is_connected = False
+            if self.proxy_config and "too many sign-in attempts" not in str(e).lower():
+                raise ProxyError(
+                    "Telegram connection failed through the configured proxy."
+                ) from e
+            raise
         except OSError as e:
-             self._log_message(f"OS error during connection (possibly proxy related): {e}", constants.LOG_LEVEL_ERROR)
-             self._is_connected = False
-             if "proxy" in str(e).lower() or "socket" in str(e).lower() or "Connection refused" in str(e):
-                 raise ProxyError(f"Proxy connection failed at OS level: {e}") from e
-             raise ConnectionError(f"Network OS error: {e}") from e
+            self._log_message(
+                f"OS error during connection: {type(e).__name__}: {e}",
+                constants.LOG_LEVEL_ERROR,
+            )
+            self._is_connected = False
+            if self.proxy_config:
+                raise ProxyError(
+                    f"Proxy connection failed at OS level: {type(e).__name__}"
+                ) from e
+            raise ConnectionError(f"Network OS error: {e}") from e
         except AuthenticationError:
             self._is_connected = False; raise
         except Exception as e:
@@ -211,15 +247,26 @@ class TelegramManager:
 
     async def disconnect(self):
         await self._ensure_loop()
-        if self.client and self.client.is_connected():
-            self._log_message("Disconnecting from Telegram...", constants.LOG_LEVEL_INFO)
+        if self.client is not None:
+            was_connected = self.client.is_connected()
+            self._log_message(
+                "Disconnecting from Telegram..." if was_connected else
+                "Closing Telegram client/session resources...",
+                constants.LOG_LEVEL_INFO if was_connected else constants.LOG_LEVEL_DEBUG,
+            )
             try:
+                # Telethon may hold the SQLite session open even when the network
+                # connection is already down. Always call disconnect before a
+                # replacement client opens the same session file.
                 await self.client.disconnect()
-                self._log_message("Successfully disconnected.", constants.LOG_LEVEL_INFO)
+                self._log_message("Telegram client/session closed.", constants.LOG_LEVEL_INFO)
             except Exception as e:
-                self._log_message(f"Error during disconnect: {e}", constants.LOG_LEVEL_ERROR)
-        else:
-            self._log_message("Client is not connected or not initialized.", constants.LOG_LEVEL_DEBUG)
+                self._log_message(
+                    f"Error during Telegram client/session close: {type(e).__name__}: {e}",
+                    constants.LOG_LEVEL_ERROR,
+                )
+                self._is_connected = False
+                raise TelegramManagerError("Could not safely close Telegram client/session.") from e
         self._is_connected = False
         self.me_user_id = None
 

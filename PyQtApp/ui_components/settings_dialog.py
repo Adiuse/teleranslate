@@ -2,21 +2,24 @@
 
 import os
 import sys
+import json
 from PyQt6.QtWidgets import (
     QDialog, QFormLayout, QLineEdit, QPushButton, QHBoxLayout,
-    QFileDialog, QMessageBox, QSizePolicy, QSpacerItem,
+    QFileDialog, QMessageBox, QSizePolicy, QSpacerItem, QLabel, QPlainTextEdit,
     QGroupBox, QVBoxLayout, QCheckBox, QComboBox, QSpinBox
 )
 from PyQt6.QtCore import QStandardPaths, pyqtSignal
 
-from .. import constants # اطمینان از اینکه به constants.py به‌روز شده اشاره دارد
+from .. import constants
+from ..telegram_proxy_manager import validate_proxy_sources
 
 class SettingsDialog(QDialog):
     settings_saved_signal = pyqtSignal()
 
-    def __init__(self, config_manager, parent=None):
+    def __init__(self, config_manager, parent=None, proxy_controller=None):
         super().__init__(parent)
         self.config_manager = config_manager
+        self.proxy_controller = proxy_controller
         self._init_ui()
         self._load_settings()
 
@@ -141,8 +144,58 @@ class SettingsDialog(QDialog):
         telegram_form_layout.addRow("شماره تلفن تلگرام:", self.tg_phone_edit)
         main_dialog_layout.addWidget(telegram_group)
 
-        # --- گروه تنظیمات پروکسی تلگرام (بدون تغییر زیاد) ---
-        self.proxy_group_box = QGroupBox("تنظیمات پروکسی تلگرام (اختیاری)")
+        # --- انتخاب حالت مدیر پروکسی ---
+        proxy_mode_group = QGroupBox("حالت مدیریت پروکسی تلگرام")
+        proxy_mode_layout = QFormLayout(proxy_mode_group)
+        self.proxy_mode_combo = QComboBox()
+        self.proxy_mode_combo.addItem("دستی (تنظیمات فعلی)", "manual")
+        self.proxy_mode_combo.addItem("خودکار (منابع GitHub و ۱۶ Worker)", "automatic")
+        proxy_mode_layout.addRow("روش مدیریت پروکسی:", self.proxy_mode_combo)
+        main_dialog_layout.addWidget(proxy_mode_group)
+
+        # --- گروه مدیریت خودکار پروکسی ---
+        self.auto_proxy_group = QGroupBox("مدیریت خودکار پروکسی تلگرام")
+        auto_proxy_layout = QVBoxLayout(self.auto_proxy_group)
+        auto_proxy_layout.addWidget(QLabel(
+            "هر منبع یک فایل متنی SOCKS/HTTP با یک endpoint در هر خط است. "
+            "برای امنیت، فقط HTTPS از raw.githubusercontent.com پذیرفته می‌شود."
+        ))
+        self.proxy_sources_edit = QPlainTextEdit()
+        self.proxy_sources_edit.setMinimumHeight(120)
+        self.proxy_sources_edit.setPlaceholderText(
+            '[{"name":"source","protocol":"socks5","url":"https://raw.githubusercontent.com/owner/repo/main/proxies.txt","enabled":true}]'
+        )
+        auto_proxy_layout.addWidget(self.proxy_sources_edit)
+
+        proxy_actions_layout = QHBoxLayout()
+        self.fetch_proxies_button = QPushButton("Fetch Proxies")
+        self.refresh_proxies_button = QPushButton("Refresh")
+        self.fetch_proxies_button.clicked.connect(self._fetch_proxy_sources)
+        self.refresh_proxies_button.clicked.connect(self._refresh_proxy_pool)
+        proxy_actions_layout.addWidget(self.fetch_proxies_button)
+        proxy_actions_layout.addWidget(self.refresh_proxies_button)
+        auto_proxy_layout.addLayout(proxy_actions_layout)
+
+        self.proxy_status_label = QLabel("وضعیت مدیر پروکسی آماده است.")
+        self.proxy_status_label.setWordWrap(True)
+        auto_proxy_layout.addWidget(self.proxy_status_label)
+        main_dialog_layout.addWidget(self.auto_proxy_group)
+
+        if self.proxy_controller is not None:
+            self.proxy_controller.status_changed.connect(self._update_proxy_status)
+            self.proxy_controller.pool_updated.connect(self._handle_proxy_pool_updated)
+            self.proxy_controller.scan_progress.connect(self._handle_proxy_scan_progress)
+            self.proxy_controller.proxy_selected.connect(self._handle_proxy_selected)
+            self.proxy_controller.health_changed.connect(self._handle_proxy_health)
+            self.proxy_status_label.setText(self.proxy_controller.get_status())
+        else:
+            self.fetch_proxies_button.setEnabled(False)
+            self.refresh_proxies_button.setEnabled(False)
+
+        self.proxy_mode_combo.currentIndexChanged.connect(self._update_proxy_mode_ui)
+
+        # --- تنظیمات دستی موجود حفظ می‌شود ---
+        self.proxy_group_box = QGroupBox("تنظیمات پروکسی دستی تلگرام (اختیاری)")
         self.proxy_group_box.setCheckable(True)
         self.proxy_group_box.setObjectName("ProxySettingsGroup")
         proxy_form_layout = QFormLayout(self.proxy_group_box)
@@ -218,7 +271,20 @@ class SettingsDialog(QDialog):
         self.tg_api_hash_edit.setText(self.config_manager.get_setting("Telegram", "api_hash", "", type_hint=str))
         self.tg_phone_edit.setText(self.config_manager.get_setting("Telegram", "phone_number", "", type_hint=str))
 
-        # بارگذاری تنظیمات پروکسی
+        # بارگذاری تنظیمات مدیر پروکسی
+        proxy_mode = self.config_manager.get_telegram_proxy_mode()
+        mode_index = self.proxy_mode_combo.findData(proxy_mode)
+        self.proxy_mode_combo.setCurrentIndex(max(0, mode_index))
+        self.proxy_sources_edit.setPlainText(
+            json.dumps(
+                self.config_manager.get_telegram_proxy_sources(),
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        self._update_proxy_mode_ui()
+
+        # بارگذاری تنظیمات پروکسی دستی
         proxy_is_enabled = self.config_manager.get_setting("TelegramProxy", "enabled", False, type_hint=bool)
         self.proxy_group_box.setChecked(proxy_is_enabled)
         self.proxy_type_combo.setCurrentText(self.config_manager.get_setting("TelegramProxy", "type", "socks5", type_hint=str))
@@ -226,6 +292,77 @@ class SettingsDialog(QDialog):
         self.proxy_port_edit.setText(self.config_manager.get_setting("TelegramProxy", "port", "1080", type_hint=str))
         self.proxy_username_edit.setText(self.config_manager.get_setting("TelegramProxy", "username", "", type_hint=str))
         self.proxy_password_edit.setText(self.config_manager.get_setting("TelegramProxy", "password", "", type_hint=str))
+
+    def _update_proxy_mode_ui(self, *_):
+        automatic = self.proxy_mode_combo.currentData() == "automatic"
+        self.auto_proxy_group.setVisible(automatic)
+        self.proxy_group_box.setEnabled(not automatic)
+
+    def _update_proxy_status(self, message: str):
+        self.proxy_status_label.setText(str(message))
+
+    def _handle_proxy_pool_updated(self, count: int, source_count: int, message: str):
+        self.proxy_status_label.setText(
+            f"{message}\nPool فعلی: {count} پروکسی از {source_count} منبع."
+        )
+
+    def _handle_proxy_scan_progress(self, completed: int, total: int, active: int):
+        self.proxy_status_label.setText(
+            f"در حال آزمایش پروکسی‌های تلگرام: {completed}/{total} بررسی‌شده؛ "
+            f"{active} Worker فعال (حداکثر ۱۶)."
+        )
+
+    def _handle_proxy_selected(self, endpoint: dict):
+        self.proxy_status_label.setText(
+            f"پروکسی انتخاب‌شده: {endpoint.get('host')}:{endpoint.get('port')} "
+            f"({endpoint.get('protocol')}). اتصال MTProto تأیید شده است."
+        )
+
+    def _handle_proxy_health(self, healthy: bool, failures: int, detail: str):
+        state = "سالم" if healthy else f"ناموفق ({failures}/3)"
+        self.proxy_status_label.setText(f"Health check: {state}. {detail}")
+
+    def _read_proxy_sources_from_editor(self) -> tuple[bool, str, list[dict]]:
+        try:
+            raw_sources = json.loads(self.proxy_sources_edit.toPlainText())
+        except json.JSONDecodeError as error:
+            return False, f"JSON منابع پروکسی نامعتبر است: {error}", []
+        return validate_proxy_sources(raw_sources)
+
+    def _fetch_proxy_sources(self):
+        if self.proxy_controller is None:
+            QMessageBox.warning(self, "مدیر پروکسی", "مدیر پروکسی در دسترس نیست.")
+            return
+        valid, message, sources = self._read_proxy_sources_from_editor()
+        if not valid:
+            QMessageBox.warning(self, "منابع پروکسی نامعتبر", message)
+            return
+        self.config_manager.set_telegram_proxy_sources(sources)
+        self.config_manager.save_all_settings()
+        if not self.proxy_controller.fetch_proxies(sources):
+            self.proxy_status_label.setText("واکشی شروع نشد؛ عملیات دیگری در حال اجراست یا منابع نامعتبرند.")
+
+    def _refresh_proxy_pool(self):
+        if self.proxy_controller is None:
+            QMessageBox.warning(self, "مدیر پروکسی", "مدیر پروکسی در دسترس نیست.")
+            return
+        api_id = self.tg_api_id_edit.text().strip()
+        api_hash = self.tg_api_hash_edit.text().strip()
+        if not api_id.isdigit() or not api_hash:
+            QMessageBox.warning(
+                self,
+                "اطلاعات تلگرام ناقص است",
+                "برای آزمایش واقعی اتصال به Telegram DC، ابتدا API ID و API Hash را وارد و ذخیره کنید.",
+            )
+            return
+        valid, message, sources = self._read_proxy_sources_from_editor()
+        if not valid:
+            QMessageBox.warning(self, "منابع پروکسی نامعتبر", message)
+            return
+        self.config_manager.set_telegram_proxy_sources(sources)
+        self.config_manager.save_all_settings()
+        if not self.proxy_controller.refresh_proxies(api_id, api_hash):
+            self.proxy_status_label.setText("اسکن شروع نشد؛ ابتدا Fetch Proxies را اجرا کنید.")
 
     def _browse_data_dir(self): # برای انتخاب پوشه داده‌های برنامه
         self._browse_specific_directory(self.data_dir_edit, "انتخاب پوشه داده‌های برنامه")
@@ -339,8 +476,15 @@ class SettingsDialog(QDialog):
             if not settings_data["tg_phone"].startswith("+") or not all(c.isdigit() for c in settings_data["tg_phone"][1:]):
                 return False, "شماره تلفن تلگرام باید با '+' شروع شود و بقیه آن شامل اعداد باشد (مثلا +989123456789)."
 
-        # اعتبارسنجی تنظیمات پروکسی (بدون تغییر)
-        if settings_data["proxy_enabled"]:
+        # اعتبارسنجی حالت و منابع مدیر پروکسی
+        if settings_data["proxy_mode"] not in {"manual", "automatic"}:
+            return False, "حالت مدیریت پروکسی نامعتبر است."
+        valid_sources, source_message, _ = validate_proxy_sources(settings_data["proxy_sources"])
+        if settings_data["proxy_mode"] == "automatic" and not valid_sources:
+            return False, source_message
+
+        # اعتبارسنجی پروکسی دستی؛ در حالت خودکار این فیلدها فقط برای حفظ تنظیمات قبلی نگهداری می‌شوند.
+        if settings_data["proxy_mode"] == "manual" and settings_data["proxy_enabled"]:
             if not settings_data["proxy_address"].strip(): return False, "آدرس پروکسی نمی‌تواند خالی باشد زمانی که پروکسی فعال است."
             try:
                 proxy_p = int(settings_data["proxy_port_str"])
@@ -350,6 +494,13 @@ class SettingsDialog(QDialog):
         return True, "اعتبارسنجی موفقیت‌آمیز بود."
 
     def _save_settings(self):
+        valid_sources, source_message, parsed_sources = self._read_proxy_sources_from_editor()
+        if not valid_sources and self.proxy_mode_combo.currentData() == "automatic":
+            QMessageBox.warning(self, "منابع پروکسی نامعتبر", source_message)
+            return
+        if not valid_sources:
+            parsed_sources = self.config_manager.get_telegram_proxy_sources()
+
         current_settings_data = {
             # عمومی
             "data_dir": self.data_dir_edit.text().strip(),
@@ -384,6 +535,8 @@ class SettingsDialog(QDialog):
             "tg_api_hash": self.tg_api_hash_edit.text().strip(),
             "tg_phone": self.tg_phone_edit.text().strip(),
             # پروکسی
+            "proxy_mode": self.proxy_mode_combo.currentData(),
+            "proxy_sources": parsed_sources,
             "proxy_enabled": self.proxy_group_box.isChecked(),
             "proxy_type": self.proxy_type_combo.currentText(),
             "proxy_address": self.proxy_address_edit.text().strip(),
@@ -430,7 +583,11 @@ class SettingsDialog(QDialog):
         self.config_manager.set_setting("Telegram", "api_hash", current_settings_data["tg_api_hash"])
         self.config_manager.set_setting("Telegram", "phone_number", current_settings_data["tg_phone"])
 
-        # ذخیره تنظیمات پروکسی
+        # ذخیره حالت مدیر پروکسی و registry منابع
+        self.config_manager.set_telegram_proxy_mode(current_settings_data["proxy_mode"])
+        self.config_manager.set_telegram_proxy_sources(current_settings_data["proxy_sources"])
+
+        # ذخیره تنظیمات دستی پروکسی؛ حتی در حالت خودکار، مقادیر قبلی را حفظ کن.
         self.config_manager.set_setting("TelegramProxy", "enabled", current_settings_data["proxy_enabled"])
         if current_settings_data["proxy_enabled"]:
             self.config_manager.set_setting("TelegramProxy", "type", current_settings_data["proxy_type"])
