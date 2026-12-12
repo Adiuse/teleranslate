@@ -147,6 +147,10 @@ class LocalTranslatorApp(QMainWindow):
             )
 
         except Exception as e_th:
+            if self.translation_engine == "local":
+                raise RuntimeError(
+                    f"مقداردهی اولیه موتور ترجمه محلی ناموفق بود: {type(e_th).__name__}: {e_th}"
+                ) from e_th
             self._log(f"خطای بحرانی در مقداردهی اولیه TranslationHandler: {type(e_th).__name__} - {e_th}", constants.LOG_LEVEL_CRITICAL)
             import traceback
             self._log(traceback.format_exc(), constants.LOG_LEVEL_DEBUG)

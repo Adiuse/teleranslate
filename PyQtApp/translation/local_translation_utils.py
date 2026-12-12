@@ -168,7 +168,7 @@ def restore_translation_tokens(
 def calculate_max_new_tokens(
     prompt_token_count: int,
     context_size: int = 8192,
-    max_output_tokens: int = 2048,
+    max_output_tokens: int = 4096,
 ) -> int:
     """Bound generation by both a practical output cap and remaining context."""
     if prompt_token_count < 1:
