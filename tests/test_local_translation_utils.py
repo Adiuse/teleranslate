@@ -61,8 +61,8 @@ class LocalTranslationUtilsTests(unittest.TestCase):
 
     def test_runtime_profile_adapts_context_and_batch_to_available_ram(self):
         gib = 1024 ** 3
-        self.assertEqual(select_runtime_profile(8 * gib), (4096, 128))
-        self.assertEqual(select_runtime_profile(6 * gib), (3072, 96))
+        self.assertEqual(select_runtime_profile(8 * gib), (8192, 128))
+        self.assertEqual(select_runtime_profile(6 * gib), (4096, 96))
         self.assertEqual(select_runtime_profile(4 * gib), (2048, 64))
 
     def test_runtime_profile_rejects_insufficient_ram(self):

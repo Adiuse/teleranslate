@@ -94,7 +94,7 @@ def is_persian_language_code(language_code: str) -> bool:
 
 def calculate_max_new_tokens(
     prompt_token_count: int,
-    context_size: int = 4096,
+    context_size: int = 8192,
     max_output_tokens: int = 2048,
 ) -> int:
     """Bound generation by both a practical output cap and remaining context."""
@@ -130,5 +130,5 @@ def select_runtime_profile(available_memory_bytes: int) -> tuple[int, int]:
     if available_memory_bytes < 5 * gib:
         return 2048, 64
     if available_memory_bytes < 7 * gib:
-        return 3072, 96
-    return 4096, 128
+        return 4096, 96
+    return 8192, 128
