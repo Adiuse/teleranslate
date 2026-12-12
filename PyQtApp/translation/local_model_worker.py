@@ -374,6 +374,7 @@ class LocalModelWorker(QObject):
                 temperature=0.7,
                 top_p=0.6,
                 top_k=20,
+                min_p=0.0,
                 repeat_penalty=1.05,
                 max_tokens=max_tokens,
                 stream=True,

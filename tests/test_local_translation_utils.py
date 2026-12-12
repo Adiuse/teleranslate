@@ -22,11 +22,11 @@ class LocalTranslationUtilsTests(unittest.TestCase):
         self.assertFalse(is_persian_language_code("zh-CN"))
 
     def test_simplified_chinese_language_names(self):
-        self.assertEqual(language_name("zh"), "Chinese")
-        self.assertEqual(language_name("zh-CN"), "Chinese")
-        self.assertEqual(language_name("zh_Hans"), "Chinese")
-        self.assertEqual(language_name("zh-Hans-CN"), "Chinese")
-        self.assertEqual(language_name("zh-SG"), "Chinese")
+        self.assertEqual(language_name("zh"), "Simplified Chinese")
+        self.assertEqual(language_name("zh-CN"), "Simplified Chinese")
+        self.assertEqual(language_name("zh_Hans"), "Simplified Chinese")
+        self.assertEqual(language_name("zh-Hans-CN"), "Simplified Chinese")
+        self.assertEqual(language_name("zh-SG"), "Simplified Chinese")
 
     def test_traditional_chinese_is_not_silently_mapped_to_simplified(self):
         with self.assertRaises(ValueError):
@@ -38,8 +38,8 @@ class LocalTranslationUtilsTests(unittest.TestCase):
 
     def test_prompt_uses_translation_instruction_and_preserves_source(self):
         source = "سلام\nhttps://example.com\n@username 😀"
-        prompt = build_translation_prompt(source, "Chinese")
-        self.assertIn("Translate the following text into Chinese", prompt)
+        prompt = build_translation_prompt(source, "Simplified Chinese")
+        self.assertIn("Translate the following text into Simplified Chinese", prompt)
         self.assertIn("Simplified Chinese characters", prompt)
         self.assertIn(source, prompt)
         self.assertIn("only output the translated result", prompt)

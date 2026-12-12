@@ -5,11 +5,11 @@ from __future__ import annotations
 
 LANGUAGE_NAMES = {
     "fa": "Persian",
-    "zh": "Chinese",
-    "zh-cn": "Chinese",
-    "zh-hans": "Chinese",
-    "zh-hans-cn": "Chinese",
-    "zh-sg": "Chinese",
+    "zh": "Simplified Chinese",
+    "zh-cn": "Simplified Chinese",
+    "zh-hans": "Simplified Chinese",
+    "zh-hans-cn": "Simplified Chinese",
+    "zh-sg": "Simplified Chinese",
     "en": "English",
     "tr": "Turkish",
     "de": "German",
@@ -77,7 +77,7 @@ def build_translation_prompt(source_text: str, target_language: str) -> str:
         f"Translate the following text into {target_language}. "
         "Note that you should only output the translated result without any additional explanation.\n"
     )
-    if target_language == "Chinese":
+    if target_language == "Simplified Chinese":
         prompt += "Use Simplified Chinese characters (简体中文), not Traditional Chinese characters.\n"
     prompt += (
         "Preserve line breaks, URLs, @usernames, hashtags, code, placeholders, numbers, "

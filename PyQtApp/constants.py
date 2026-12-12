@@ -6,7 +6,7 @@ import os # برای تشخیص سیستم‌عامل جهت مسیرهای پی
 # --- ثابت‌های پیش‌فرض و تنظیمات برنامه ---
 APP_NAME = "TelegramLocalTranslator_PyQt"
 APP_COMPANY = "MirzaMemarSolutions_PyQt" # برای QSettings
-APP_VERSION = "0.7.1" # افزایش نسخه به دلیل تغییرات معماری
+APP_VERSION = "0.7.2" # افزایش نسخه به دلیل تغییرات معماری
 
 DEFAULT_DATA_DIR_NAME = "TelegramTranslator_SharedData_PyQt"
 LOG_FILE_NAME = "pyqt_app_log_v2.txt" # نام فایل لاگ بدون تغییر
@@ -41,7 +41,7 @@ LOCAL_MODEL_DOWNLOAD_URL = (
     f"{LOCAL_MODEL_FILENAME}?download=true"
 )
 LOCAL_MODEL_CONTEXT_SIZE = 4096
-LOCAL_MODEL_MAX_OUTPUT_TOKENS = 2048
+LOCAL_MODEL_MAX_OUTPUT_TOKENS = 4096
 LOCAL_MODEL_DEFAULT_THREADS = 0  # صفر یعنی انتخاب تطبیقی بر اساس CPU
 LOCAL_MODEL_EXPECTED_SIZE = 1348432160
 LOCAL_MODEL_SHA256 = "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942"
