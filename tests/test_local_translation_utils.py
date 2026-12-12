@@ -6,12 +6,20 @@ from PyQtApp.translation.local_translation_utils import (
     language_name,
     resolve_cpu_threads,
     select_runtime_profile,
+    is_persian_language_code,
 )
 
 
 class LocalTranslationUtilsTests(unittest.TestCase):
     def test_persian_language_name(self):
         self.assertEqual(language_name("fa"), "Persian")
+
+    def test_persian_language_code_accepts_regional_variants(self):
+        self.assertTrue(is_persian_language_code("fa"))
+        self.assertTrue(is_persian_language_code("fa-IR"))
+        self.assertTrue(is_persian_language_code("fa_AF"))
+        self.assertTrue(is_persian_language_code("Persian"))
+        self.assertFalse(is_persian_language_code("zh-CN"))
 
     def test_simplified_chinese_language_names(self):
         self.assertEqual(language_name("zh"), "Chinese")
@@ -52,12 +60,12 @@ class LocalTranslationUtilsTests(unittest.TestCase):
     def test_runtime_profile_adapts_context_and_batch_to_available_ram(self):
         gib = 1024 ** 3
         self.assertEqual(select_runtime_profile(8 * gib), (4096, 128))
-        self.assertEqual(select_runtime_profile(5 * gib), (3072, 96))
-        self.assertEqual(select_runtime_profile(int(3.5 * gib)), (2048, 64))
+        self.assertEqual(select_runtime_profile(6 * gib), (3072, 96))
+        self.assertEqual(select_runtime_profile(4 * gib), (2048, 64))
 
     def test_runtime_profile_rejects_insufficient_ram(self):
         with self.assertRaises(MemoryError):
-            select_runtime_profile(2 * 1024 ** 3)
+            select_runtime_profile(int(3.4 * 1024 ** 3))
 
 
 if __name__ == "__main__":

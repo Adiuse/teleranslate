@@ -1,4 +1,4 @@
-# Optional CPU-only translation engine dependencies.
-# The rest of the application can continue to use Gemini without these packages.
-llama-cpp-python==0.3.38
+# Optional dependencies used by the local CPU translation engine.
+# llama-cpp-python is built from a pinned upstream commit by:
+#   bash PyQtApp/scripts/install_local_cpu_runtime.sh
 psutil>=5.9,<8

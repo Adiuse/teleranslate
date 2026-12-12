@@ -6,16 +6,19 @@
 
 ```bash
 sudo apt update
-sudo apt install -y build-essential cmake libopenblas-dev
+sudo apt install -y build-essential cmake git libopenblas-dev
 ```
 
-داخل virtual environment پروژه، وابستگی اختیاری موتور محلی را نصب کنید:
+داخل virtual environment پروژه، وابستگی اختیاری و runtime سازگار را نصب کنید:
 
 ```bash
-CMAKE_ARGS="-DGGML_NATIVE=OFF -DGGML_CUDA=OFF -DGGML_HIP=OFF -DGGML_METAL=OFF -DGGML_OPENMP=ON -DGGML_BLAS=ON -DGGML_BLAS_VENDOR=OpenBLAS" python -m pip install -r PyQtApp/requirements-local.txt
+python -m pip install -r PyQtApp/requirements-local.txt
+bash PyQtApp/scripts/install_local_cpu_runtime.sh
 ```
 
-تنظیمات بالا build را برای CPU انجام می‌دهد و از وابستگی به GPU یا دستورهای CUDA جلوگیری می‌کند. اگر برای نسخه Python یا سیستم‌عامل شما wheel سازگار موجود باشد، pip ممکن است از آن استفاده کند؛ در غیر این صورت به ابزارهای build بالا نیاز است.
+اسکریپت، نسخه‌ی `llama-cpp-python` را از commit ثابت `c4efd1b38fdf97a6c6c132ae5fa8c80f6bfbd400` می‌سازد و submodule آن را روی `llama.cpp` commit `56354d960f6da37d0de1d52f3cc5254b24298423` قرار می‌دهد. این commit از حداقل نسخه‌ی اعلام‌شده در راهنمای رسمی Hy-MT3 (`5a09582d80600fb5b0a8966e870061bddc8a3732`) جدیدتر است. نسخه‌ی PyPI با شماره‌ی `0.3.38` به‌تنهایی کافی نیست؛ backend همراه آن قدیمی‌تر از حداقل لازم مدل است.
+
+Build روی همان دستگاه و با CPU همان دستگاه انجام می‌شود؛ تمام backendهای GPU در CMake خاموش‌اند و `n_gpu_layers=0` نیز در زمان اجرا اعمال می‌شود.
 
 ## ۲. انتخاب موتور در زمان اجرا
 
@@ -32,7 +35,8 @@ CMAKE_ARGS="-DGGML_NATIVE=OFF -DGGML_CUDA=OFF -DGGML_HIP=OFF -DGGML_METAL=OFF -D
 
 - Repository: `tencent/Hy-MT3-1.8B-GGUF`
 - File: `Hy-MT3-1.8B-Q4_K_M.gguf`
-- حجم تقریبی: ۱٫۳۵ گیگابایت
+- اندازه دقیق نسخه تأییدشده: ۱٬۳۴۸٬۴۳۲٬۱۶۰ بایت (حدود ۱٫۳۵ GB)
+- SHA-256 نسخه تأییدشده: `bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942`
 - مجوز مدل: Apache-2.0
 
 فایل در مسیر زیر نگهداری می‌شود:
@@ -45,12 +49,14 @@ CMAKE_ARGS="-DGGML_NATIVE=OFF -DGGML_CUDA=OFF -DGGML_HIP=OFF -DGGML_METAL=OFF -D
 
 - تعداد threadها به‌صورت خودکار بر اساس تعداد CPUهای منطقی انتخاب می‌شود؛ مقدار پیش‌فرض تقریباً نصف تعداد CPUها و حداکثر ۸ است.
 - حافظه آزاد با `psutil` در زمان بارگذاری شناسایی می‌شود؛ context و batch به‌صورت تطبیقی انتخاب می‌شوند: ۲۰۴۸/۶۴، ۳۰۷۲/۹۶ یا ۴۰۹۶/۱۲۸.
-- اگر RAM آزاد کمتر از حدود ۲٫۵ گیگابایت باشد، مدل بارگذاری نمی‌شود و پیام روشن برای آزادسازی حافظه یا انتخاب Gemini نمایش داده می‌شود.
+- RAM آزاد درست پیش از بارگذاری دوباره اندازه‌گیری می‌شود؛ حداقل محافظه‌کارانه حدود ۳٫۵ گیگابایت است. Context و batch بر اساس RAM آزاد انتخاب می‌شوند.
 - اجرای inference با `n_gpu_layers=0` انجام می‌شود.
 - مدل یک بار در هر نشست بارگذاری می‌شود و درخواست‌ها در یک worker پایدار و به‌صورت ترتیبی پردازش می‌شوند.
 - UI هنگام دانلود، بارگذاری یا ترجمه مسدود نمی‌شود.
 - اگر ورودی برای context انتخاب‌شده بیش از حد طولانی باشد، درخواست با خطای روشن رد می‌شود؛ متن ورودی بی‌اطلاع کاربر truncate نمی‌شود.
-- اگر نصب `llama-cpp-python`، دانلود مدل یا بارگذاری مدل شکست بخورد، موتور محلی خطا می‌دهد و خودکار به Gemini سوییچ نمی‌کند.
+- فایل مدل پیش از استفاده با اندازه و SHA-256 ثابت بررسی می‌شود؛ فایل ناقص/خراب یا نسخه تغییرکرده پذیرفته نمی‌شود.
+- پس از بارگذاری، معماری GGUF باید `hunyuan-dense` و chat template مدل موجود باشد؛ فایل GGUF نامرتبط به‌عنوان Hy-MT3 استفاده نمی‌شود.
+- اگر نصب runtime، دانلود مدل یا بارگذاری شکست بخورد، موتور محلی خطا می‌دهد، درخواست‌های صف‌شده را با خطا آزاد می‌کند و خودکار به Gemini سوییچ نمی‌کند. پنجره خطا امکان تلاش مجدد یا خروج برای انتخاب موتور دیگر را می‌دهد.
 
 ## ۵. زبان‌ها
 

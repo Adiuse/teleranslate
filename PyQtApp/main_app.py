@@ -27,9 +27,11 @@ from .utils import log_to_console_and_file
 from . import utils
 from .config_manager import ConfigManager
 from .database_manager import DatabaseManager
+_TRANSLATION_HANDLER_IMPORT_ERROR = None
 try:
     from .translation.translation_handler import TranslationHandler
 except ImportError as e:
+    _TRANSLATION_HANDLER_IMPORT_ERROR = e
     print(f"CRITICAL ERROR: Could not import TranslationHandler: {e}. Please ensure the file and its path are correct.")
     # Placeholder برای TranslationHandler در صورت بروز خطا در import
     class TranslationHandler(QObject): # <--- Placeholder هم از QObject ارث‌بری می‌کند
@@ -102,6 +104,14 @@ class LocalTranslatorApp(QMainWindow):
         self.translation_engine = (translation_engine or "gemini").strip().lower()
         if self.translation_engine not in {"gemini", "local"}:
             raise ValueError(f"موتور ترجمه ناشناخته است: {translation_engine}")
+        if self.translation_engine == "local" and _TRANSLATION_HANDLER_IMPORT_ERROR is not None:
+            raise RuntimeError(
+                "موتور محلی به دلیل خطای import ماژول TranslationHandler قابل راه‌اندازی نیست: "
+                f"{_TRANSLATION_HANDLER_IMPORT_ERROR}"
+            ) from _TRANSLATION_HANDLER_IMPORT_ERROR
+
+        self._close_confirmed = False
+        self._close_pending = False
 
         self._log(f"برنامه {constants.APP_NAME} (v{constants.APP_VERSION}) شروع به کار کرد.", constants.LOG_LEVEL_APP_LIFECYCLE)
 
@@ -192,14 +202,57 @@ class LocalTranslatorApp(QMainWindow):
 
         self._log("تمام ماژول‌ها و اجزا مقداردهی اولیه شدند. برنامه آماده است.", constants.LOG_LEVEL_APP_LIFECYCLE)
 
+    @pyqtSlot(str)
+    def _handle_local_model_failed(self, error_message: str):
+        """Offer a safe retry or an application restart with another engine."""
+        if self._close_pending or self.translation_engine != "local":
+            return
+
+        dialog = QMessageBox(self)
+        dialog.setIcon(QMessageBox.Icon.Critical)
+        dialog.setWindowTitle("خطا در موتور ترجمه محلی")
+        dialog.setText("مدل محلی آماده نشد و ترجمه با این موتور انجام نمی‌شود.")
+        dialog.setInformativeText(
+            f"{str(error_message)[:1800]}\n\n"
+            "می‌توانید دوباره تلاش کنید یا برنامه را ببندید و در اجرای بعدی Gemini را انتخاب کنید."
+        )
+        retry_button = dialog.addButton(
+            "تلاش مجدد",
+            QMessageBox.ButtonRole.AcceptRole,
+        )
+        change_engine_button = dialog.addButton(
+            "خروج برای انتخاب موتور دیگر",
+            QMessageBox.ButtonRole.DestructiveRole,
+        )
+        dialog.addButton("فعلاً نه", QMessageBox.ButtonRole.RejectRole)
+        dialog.exec()
+
+        clicked = dialog.clickedButton()
+        if clicked is retry_button:
+            if not self.translation_handler.retry_local_model():
+                QMessageBox.warning(
+                    self,
+                    "تلاش مجدد ممکن نیست",
+                    "Worker قبلی هنوز در حال پایان است یا برنامه در حال خاموش شدن است.",
+                )
+        elif clicked is change_engine_button:
+            self.close()
+
+    @pyqtSlot()
+    def _resume_close_after_local_worker_stopped(self):
+        if self._close_pending:
+            self._close_pending = False
+            QTimer.singleShot(0, self.close)
+
     def _create_necessary_directories(self):
         """ایجاد پوشه‌های لازم و نمایش خطای دقیق در صورت شکست."""
         try:
             # این بخش بدون تغییر باقی می‌ماند
-            chrome_user_data_path = self.config_manager.get_chrome_user_data_dir()
             self.media_cache_dir = os.path.join(self.config_manager.get_data_dir(), "media_cache")
             self.profile_photos_cache_dir = os.path.join(self.media_cache_dir, "profile_photos")
-            dirs_to_create = [self.media_cache_dir, self.profile_photos_cache_dir, chrome_user_data_path]
+            dirs_to_create = [self.media_cache_dir, self.profile_photos_cache_dir]
+            if self.translation_engine == "gemini":
+                dirs_to_create.append(self.config_manager.get_chrome_user_data_dir())
 
             for dir_path in dirs_to_create:
                 if dir_path and not os.path.exists(dir_path): # اطمینان از اینکه مسیر خالی نیست
@@ -391,6 +444,14 @@ class LocalTranslatorApp(QMainWindow):
                 self.translation_handler.translation_queue_status_signal.connect(self._handle_translation_queue_status)
                 # ADD THIS NEW CONNECTION
                 self.translation_handler.gemini_warmup_status_signal.connect(self._handle_gemini_warmup_status)
+                if hasattr(self.translation_handler, "local_model_failed"):
+                    self.translation_handler.local_model_failed.connect(
+                        self._handle_local_model_failed
+                    )
+                if hasattr(self.translation_handler, "local_worker_stopped"):
+                    self.translation_handler.local_worker_stopped.connect(
+                        self._resume_close_after_local_worker_stopped
+                    )
                 self._log("سیگنال‌های TranslationHandler با موفقیت متصل شدند.", constants.LOG_LEVEL_DEBUG)
             except Exception as e_th_connect:
                 self._log(f"خطا در اتصال سیگنال‌های TranslationHandler: {e_th_connect}", constants.LOG_LEVEL_ERROR)
@@ -2060,25 +2121,49 @@ class LocalTranslatorApp(QMainWindow):
     # *********************************************************************************
     def closeEvent(self, event):
         self._log("درخواست بسته شدن برنامه توسط کاربر...", constants.LOG_LEVEL_APP_LIFECYCLE)
-        reply = QMessageBox.question(self, "خروج از برنامه", "آیا مطمئن هستید که می‌خواهید از برنامه خارج شوید؟",
-                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                                     QMessageBox.StandardButton.No) # پیش‌فرض روی "No"
-
-        if reply == QMessageBox.StandardButton.No:
-            self._log("کاربر از خروج منصرف شد.", constants.LOG_LEVEL_DEBUG_UI)
-            event.ignore()
-            return
+        if not self._close_confirmed:
+            reply = QMessageBox.question(
+                self,
+                "خروج از برنامه",
+                "آیا مطمئن هستید که می‌خواهید از برنامه خارج شوید؟",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply == QMessageBox.StandardButton.No:
+                self._log("کاربر از خروج منصرف شد.", constants.LOG_LEVEL_DEBUG_UI)
+                event.ignore()
+                return
+            self._close_confirmed = True
 
         self._log("شروع فرآیند پاکسازی و بستن سرویس‌ها قبل از خروج کامل...", constants.LOG_LEVEL_APP_LIFECYCLE)
 
-        # 1. توقف سرویس ترجمه Node.js و بستن اتصال WebSocket
+        # 1. Stop translation and wait until the native local worker is actually gone.
         if self.translation_handler and hasattr(self.translation_handler, 'stop_all_translations'):
             try:
-                self._log("ارسال دستور توقف به TranslationHandler (برای بستن سرویس Node.js و WebSocket)...", constants.LOG_LEVEL_INFO)
-                self.translation_handler.stop_all_translations() # این متد باید فرآیند Node.js را هم ببندد
-                self._log("دستور توقف TranslationHandler با موفقیت ارسال/اجرا شد.", constants.LOG_LEVEL_INFO)
+                self._log("ارسال دستور توقف به TranslationHandler...", constants.LOG_LEVEL_INFO)
+                stopped = self.translation_handler.stop_all_translations()
+                if stopped is False:
+                    self._close_pending = True
+                    self.setEnabled(False)
+                    self.statusBar().showMessage(
+                        "مدل محلی هنوز در حال پایان عملیات native است؛ برنامه پس از توقف امن بسته می‌شود."
+                    )
+                    event.ignore()
+                    return
+                self._log("TranslationHandler با موفقیت متوقف شد.", constants.LOG_LEVEL_INFO)
             except Exception as e_th_stop:
                 self._log(f"خطا در هنگام فراخوانی stop_all_translations در TranslationHandler: {e_th_stop}", constants.LOG_LEVEL_ERROR)
+                if self.translation_engine == "local":
+                    self._close_pending = True
+                    self.setEnabled(False)
+                    QMessageBox.critical(
+                        self,
+                        "توقف امن موتور محلی ناموفق بود",
+                        "برای جلوگیری از تخریب Thread فعال، برنامه فعلاً بسته نمی‌شود.\n"
+                        f"جزئیات: {e_th_stop}",
+                    )
+                    event.ignore()
+                    return
 
         # 2. قطع اتصال تلگرام (اگر متصل است)
         if self.telegram_manager and self.telegram_manager.is_connected():

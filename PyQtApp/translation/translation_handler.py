@@ -11,11 +11,15 @@ from collections import deque
 import threading
 import uuid
 from PyQt6.QtCore import QObject, pyqtSignal, QTimer, QThread
-import websockets
+try:
+    import websockets
+except ImportError:
+    websockets = None
 from .. import constants
 from ..utils import process_text_for_translation_state2
 from ..text_processors import remove_persian_chars # <--- تغییر: ایمپورت فانکشن جدید
 from .local_model_worker import LocalModelWorker
+from .local_translation_utils import is_persian_language_code
 
 LOG_PREFIX_HANDLER = "[TranslationHandler]"
 
@@ -27,6 +31,8 @@ class TranslationHandler(QObject):
     translation_queue_status_signal = pyqtSignal(bool, int)
     gemini_warmup_status_signal = pyqtSignal(bool)
     local_translation_requested = pyqtSignal(str, str, str, str)
+    local_model_failed = pyqtSignal(str)
+    local_worker_stopped = pyqtSignal()
 
     PATH_KEY_INCOMING_HIGH = "INCOMING_HIGH"
     PATH_KEY_INCOMING_LOW = "INCOMING_LOW"
@@ -47,6 +53,7 @@ class TranslationHandler(QObject):
         self._local_model_ready = False
         self._local_model_failed = False
         self._local_model_error = ""
+        self._local_retry_requested = False
 
         self._log(
             f"Initializing translation handler with engine='{self.engine}'.",
@@ -54,10 +61,15 @@ class TranslationHandler(QObject):
         )
 
         self._node_process: subprocess.Popen | None = None
-        self._ws_connection: websockets.client.WebSocketClientProtocol | None = None
+        self._ws_connection = None
         self._listen_task: asyncio.Task | None = None
 
         if self.engine == "gemini":
+            if websockets is None:
+                raise RuntimeError(
+                    "وابستگی websockets برای موتور Gemini نصب نیست؛ "
+                    "برای موتور محلی نیازی به این وابستگی وجود ندارد."
+                )
             try:
                 self._ws_uri = self.config_manager.get_translation_service_websocket_uri()
                 self._node_script_path = self.config_manager.get_translation_service_node_script_path()
@@ -212,7 +224,12 @@ class TranslationHandler(QObject):
     def _start_local_model(self):
         """Start the persistent CPU model worker without blocking the Qt UI."""
         if self._local_thread is not None and self._local_thread.isRunning():
-            state = "آماده" if self._local_model_ready else "در حال آماده‌سازی"
+            if self._local_model_ready:
+                state = "آماده"
+            elif self._local_model_failed:
+                state = "در حال پایان عملیات ناموفق"
+            else:
+                state = "در حال آماده‌سازی"
             self.translation_status_update.emit(f"موتور محلی: {state}")
             return
 
@@ -252,17 +269,50 @@ class TranslationHandler(QObject):
             )
             self._local_thread.start()
         except Exception as error:
-            self._local_model_failed = True
-            self._local_model_error = f"{type(error).__name__}: {error}"
+            self._on_local_model_failed(f"{type(error).__name__}: {error}")
+
+    def retry_local_model(self) -> bool:
+        """Retry a failed local-model startup without creating overlapping workers."""
+        if self.engine != "local" or self._is_shutting_down:
+            return False
+
+        if self._local_thread is not None and self._local_thread.isRunning():
+            if not self._local_model_failed:
+                return False
+            self._local_retry_requested = True
+            self._local_thread.quit()
             self.translation_status_update.emit(
-                f"خطا در راه‌اندازی موتور محلی: {self._local_model_error}"
+                "درخواست تلاش مجدد ثبت شد؛ پس از توقف امن worker آغاز می‌شود."
             )
-            self._log(self._local_model_error, constants.LOG_LEVEL_CRITICAL)
+            return True
+
+        self._start_local_model()
+        return not self._local_model_failed
+
+    def is_local_worker_running(self) -> bool:
+        return bool(
+            self.engine == "local"
+            and self._local_thread is not None
+            and self._local_thread.isRunning()
+        )
 
     def _on_local_thread_finished(self):
         # The worker is deleted with its owning thread. Clear the Python wrapper
         # before shutdown/restart code can accidentally call a deleted QObject.
         self._local_worker = None
+        self.local_worker_stopped.emit()
+
+        if self._local_retry_requested and not self._is_shutting_down:
+            self._local_retry_requested = False
+            QTimer.singleShot(0, self._start_local_model)
+        elif self._local_model_ready and not self._is_shutting_down:
+            self._local_model_ready = False
+            QTimer.singleShot(
+                0,
+                lambda: self._on_local_model_failed(
+                    "نخ پردازش مدل محلی به‌صورت غیرمنتظره متوقف شد."
+                ),
+            )
 
     def _on_local_model_ready(self, model_path: str):
         if self._is_shutting_down:
@@ -299,9 +349,10 @@ class TranslationHandler(QObject):
                 self._preserved_data_map.pop(gumid, None)
                 self.translation_failed.emit(gumid, self._local_model_error)
 
-        if self._local_thread is not None:
+        if self._local_thread is not None and self._local_thread.isRunning():
             self._local_thread.quit()
         self._emit_queue_status()
+        self.local_model_failed.emit(self._local_model_error)
 
     def _on_local_translation_succeeded(self, gumid: str, translated_text: str):
         self._handle_translation_response_success(
@@ -540,7 +591,8 @@ class TranslationHandler(QObject):
         if is_outgoing_message:
             local_target_language = str(original_request_data.get("target_lang", "")).lower()
             should_remove_persian = not (
-                self.engine == "local" and local_target_language in {"fa", "persian"}
+                self.engine == "local"
+                and is_persian_language_code(local_target_language)
             )
             if should_remove_persian:
                 self._log(
@@ -605,6 +657,13 @@ class TranslationHandler(QObject):
         self._process_request_queue() 
 
     def add_item_to_queue(self, gumid: str, message_data_from_main_app: dict, priority_path_key: str):
+        if self._is_shutting_down:
+            self.translation_failed.emit(
+                gumid,
+                "موتور ترجمه در حال خاموش شدن است؛ درخواست جدید پذیرفته نشد.",
+            )
+            return
+
         # START OF DIAGNOSTIC MODIFICATION
         raw_text_received = message_data_from_main_app.get('raw_original_text_with_all_emojis', "")
         self._log(f"[DIAGNOSTIC] GUMID:{gumid} - Raw text received from main_app (Length: {len(raw_text_received)}): '{raw_text_received}'", constants.LOG_LEVEL_WARN)
@@ -898,12 +957,21 @@ class TranslationHandler(QObject):
                     constants.LOG_LEVEL_QUEUE_DEBUG,
                 )
 
-    def stop_all_translations(self):
-        """Stop the active translation provider and release its resources."""
+    def stop_all_translations(self) -> bool:
+        """Stop the active provider; return False while a local native worker is still alive."""
         self._log("Stopping translation provider...", constants.LOG_LEVEL_INFO)
+
         if self._is_shutting_down:
-            self._log("Shutdown already in progress.", constants.LOG_LEVEL_DEBUG)
-            return
+            if self.engine == "local":
+                if self._local_thread is not None and self._local_thread.isRunning():
+                    return False
+                if self._local_thread is not None:
+                    self._local_thread.deleteLater()
+                    self._local_thread = None
+                self._local_worker = None
+                self._local_model_ready = False
+            return True
+
         self._is_shutting_down = True
 
         if self._connection_retry_timer:
@@ -930,17 +998,18 @@ class TranslationHandler(QObject):
                     self._local_thread.quit()
                     if not self._local_thread.wait(30000):
                         self._log(
-                            "Local model worker is still finishing a non-interruptible load operation.",
+                            "Local model worker is still running; keep the application alive "
+                            "until its native operation has finished.",
                             constants.LOG_LEVEL_WARN,
                         )
-                        return
+                        return False
                 self._local_thread.deleteLater()
 
             self._local_thread = None
             self._local_worker = None
             self._local_model_ready = False
             self._log("Local translation worker stopped.", constants.LOG_LEVEL_SUCCESS)
-            return
+            return True
 
         if self._ws_connection is not None and self.async_loop and self.async_loop.is_running():
             asyncio.run_coroutine_threadsafe(self._ws_connection.close(), self.async_loop)
@@ -978,6 +1047,7 @@ class TranslationHandler(QObject):
             self._log("Node.js process was not running or already terminated.", constants.LOG_LEVEL_INFO)
 
         self._log("Translation provider shutdown complete.", constants.LOG_LEVEL_INFO)
+        return True
 
     def _get_path_urls_from_config(self) -> dict:
             """

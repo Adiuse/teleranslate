@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import threading
@@ -49,26 +50,73 @@ class LocalModelWorker(QObject):
         """Thread-safe stop request checked during download and streamed inference."""
         self._stop_event.set()
 
+    def _release_model(self) -> None:
+        """Explicitly release the native llama.cpp context before worker teardown."""
+        model, self._llm = self._llm, None
+        if model is not None:
+            try:
+                model.close()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _sha256_file(path: Path) -> str:
+        digest = hashlib.sha256()
+        with path.open("rb") as model_file:
+            for chunk in iter(lambda: model_file.read(8 * 1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    def _is_valid_default_model(self, path: Path) -> bool:
+        try:
+            return (
+                path.is_file()
+                and path.stat().st_size == constants.LOCAL_MODEL_EXPECTED_SIZE
+                and self._sha256_file(path) == constants.LOCAL_MODEL_SHA256
+            )
+        except OSError:
+            return False
+
     def _download_model(self) -> str:
-        model_dir = Path(self.model_dir)
+        model_dir = Path(self.model_dir).expanduser()
         model_dir.mkdir(parents=True, exist_ok=True)
 
         filename = constants.LOCAL_MODEL_FILENAME
         destination = model_dir / filename
         partial_path = model_dir / f"{filename}.part"
         etag_path = model_dir / f"{filename}.etag"
+        expected_size = constants.LOCAL_MODEL_EXPECTED_SIZE
+        expected_sha256 = constants.LOCAL_MODEL_SHA256
         url = constants.LOCAL_MODEL_DOWNLOAD_URL
 
-        if destination.is_file() and destination.stat().st_size > 0:
-            return str(destination)
+        if destination.exists():
+            if self._is_valid_default_model(destination):
+                return str(destination)
+            self.status_update.emit(
+                "فایل مدل موجود با نسخه معتبر مطابقت ندارد؛ فایل ناسالم حذف و دوباره دریافت می‌شود."
+            )
+            destination.unlink(missing_ok=True)
 
         existing_size = partial_path.stat().st_size if partial_path.exists() else 0
-        saved_etag = etag_path.read_text(encoding="utf-8").strip() if etag_path.exists() else ""
+        if existing_size > expected_size:
+            partial_path.unlink(missing_ok=True)
+            etag_path.unlink(missing_ok=True)
+            existing_size = 0
+        elif existing_size == expected_size:
+            if self._sha256_file(partial_path) == expected_sha256:
+                os.replace(partial_path, destination)
+                etag_path.unlink(missing_ok=True)
+                return str(destination)
+            partial_path.unlink(missing_ok=True)
+            etag_path.unlink(missing_ok=True)
+            existing_size = 0
 
-        # A partial file without its ETag cannot be safely resumed.
+        saved_etag = etag_path.read_text(encoding="utf-8").strip() if etag_path.exists() else ""
         if existing_size and not saved_etag:
             partial_path.unlink(missing_ok=True)
             existing_size = 0
+        if not existing_size:
+            etag_path.unlink(missing_ok=True)
 
         headers = {"User-Agent": "teleranslate-local-model/1.0"}
         if existing_size:
@@ -81,7 +129,7 @@ class LocalModelWorker(QObject):
         )
 
         try:
-            response = urlopen(request, timeout=10)
+            response = urlopen(request, timeout=15)
         except HTTPError as error:
             if error.code == 416 and existing_size:
                 partial_path.unlink(missing_ok=True)
@@ -95,16 +143,44 @@ class LocalModelWorker(QObject):
             if append_mode:
                 content_range = response.headers.get("Content-Range", "")
                 match = re.match(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", content_range)
-                if not match or int(match.group(1)) != existing_size:
-                    raise RuntimeError("پاسخ سرور برای ادامه دانلود مدل معتبر نیست.")
-                total_size = int(match.group(3)) if match.group(3) != "*" else 0
+                range_total = (
+                    int(match.group(3))
+                    if match and match.group(3) != "*"
+                    else expected_size
+                )
+                if (
+                    not match
+                    or int(match.group(1)) != existing_size
+                    or int(match.group(2)) < existing_size
+                    or range_total != expected_size
+                ):
+                    partial_path.unlink(missing_ok=True)
+                    etag_path.unlink(missing_ok=True)
+                    raise RuntimeError("پاسخ سرور برای ادامه دانلود مدل معتبر یا متعلق به همین نسخه نیست.")
+
+                response_etag = response.headers.get("ETag", "")
+                if saved_etag and response_etag and saved_etag != response_etag:
+                    partial_path.unlink(missing_ok=True)
+                    etag_path.unlink(missing_ok=True)
+                    raise RuntimeError("نسخه فایل مدل هنگام ادامه دانلود تغییر کرده است؛ دانلود را دوباره آغاز کنید.")
+                total_size = expected_size
             else:
                 existing_size = 0
                 append_mode = False
                 content_length = response.headers.get("Content-Length")
-                total_size = int(content_length) if content_length and content_length.isdigit() else 0
+                total_size = (
+                    int(content_length)
+                    if content_length and content_length.isdigit()
+                    else expected_size
+                )
+                if total_size != expected_size:
+                    partial_path.unlink(missing_ok=True)
+                    etag_path.unlink(missing_ok=True)
+                    raise RuntimeError(
+                        f"اندازه فایل مدل با نسخه تأییدشده مطابقت ندارد: {total_size} bytes."
+                    )
+                response_etag = response.headers.get("ETag", "")
 
-            response_etag = response.headers.get("ETag", "")
             if response_etag:
                 etag_path.write_text(response_etag, encoding="utf-8")
 
@@ -121,19 +197,35 @@ class LocalModelWorker(QObject):
                     output_file.write(chunk)
                     downloaded += len(chunk)
 
-                    if total_size:
-                        progress = int(downloaded * 100 / total_size)
-                        if progress >= next_progress:
-                            self.status_update.emit(f"دانلود مدل محلی: {min(progress, 100)}٪")
-                            next_progress = (progress // 5 + 1) * 5
+                    progress = int(downloaded * 100 / total_size)
+                    if progress >= next_progress:
+                        self.status_update.emit(
+                            f"دانلود مدل محلی: {min(progress, 100)}٪"
+                        )
+                        next_progress = (progress // 5 + 1) * 5
 
             if self._stop_event.is_set():
                 raise InterruptedError("دانلود مدل به درخواست کاربر متوقف شد.")
 
-        if not partial_path.is_file() or partial_path.stat().st_size == 0:
-            raise RuntimeError("فایل مدل از سرور دریافت نشد یا خالی است.")
-        if total_size and partial_path.stat().st_size != total_size:
-            raise RuntimeError("دانلود مدل ناقص است؛ اجرای بعدی دانلود را ادامه خواهد داد.")
+        if not partial_path.is_file():
+            raise RuntimeError("فایل مدل از سرور دریافت نشد.")
+        actual_size = partial_path.stat().st_size
+        if actual_size < expected_size:
+            raise RuntimeError(
+                "دانلود مدل ناقص است؛ فایل موقت نگهداری شد و اجرای بعدی از همان‌جا ادامه می‌دهد."
+            )
+        if actual_size > expected_size:
+            partial_path.unlink(missing_ok=True)
+            etag_path.unlink(missing_ok=True)
+            raise RuntimeError("اندازه فایل دانلودشده از اندازه نسخه تأییدشده بیشتر است.")
+
+        actual_sha256 = self._sha256_file(partial_path)
+        if actual_sha256 != expected_sha256:
+            partial_path.unlink(missing_ok=True)
+            etag_path.unlink(missing_ok=True)
+            raise RuntimeError(
+                "SHA-256 فایل مدل با نسخه رسمی تأییدشده مطابقت ندارد؛ فایل دریافت‌شده حذف شد."
+            )
 
         os.replace(partial_path, destination)
         etag_path.unlink(missing_ok=True)
@@ -160,9 +252,6 @@ class LocalModelWorker(QObject):
                     "وابستگی psutil نصب نیست؛ آن را از PyQtApp/requirements-local.txt نصب کنید."
                 ) from error
 
-            available_memory = int(psutil.virtual_memory().available)
-            self._context_size, batch_size = select_runtime_profile(available_memory)
-
             if self.model_path:
                 model_file = Path(self.model_path).expanduser()
                 if not model_file.is_file() or model_file.suffix.lower() != ".gguf":
@@ -175,6 +264,10 @@ class LocalModelWorker(QObject):
 
             if self._stop_event.is_set():
                 return
+
+            # Re-read available RAM after download and immediately before model load.
+            available_memory = int(psutil.virtual_memory().available)
+            self._context_size, batch_size = select_runtime_profile(available_memory)
 
             self.status_update.emit("مدل دریافت شد؛ در حال بارگذاری مدل محلی روی CPU...")
             cpu_threads = resolve_cpu_threads(
@@ -198,14 +291,35 @@ class LocalModelWorker(QObject):
                 verbose=False,
             )
 
+            metadata = getattr(self._llm, "metadata", {}) or {}
+            architecture = str(metadata.get("general.architecture", "")).lower().replace("_", "-")
+            if architecture != "hunyuan-dense":
+                self._release_model()
+                raise RuntimeError(
+                    "فایل GGUF معماری Hunyuan Dense مربوط به Hy-MT3 نیست؛ "
+                    "فقط مدل سازگار Tencent Hy-MT3-1.8B را انتخاب کنید."
+                )
+            has_chat_template = any(
+                key == "tokenizer.chat_template"
+                or key.startswith("tokenizer.chat_template.")
+                for key in metadata
+            )
+            if not has_chat_template:
+                self._release_model()
+                raise RuntimeError(
+                    "فایل GGUF فاقد chat template لازم برای قالب مکالمه Hy-MT3 است."
+                )
+
             if self._stop_event.is_set():
-                self._llm = None
+                self._release_model()
                 return
 
             self.model_ready.emit(model_path)
         except InterruptedError:
+            self._release_model()
             return
         except Exception as error:
+            self._release_model()
             if not self._stop_event.is_set():
                 self.model_failed.emit(f"{type(error).__name__}: {error}")
 

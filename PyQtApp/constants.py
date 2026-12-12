@@ -6,7 +6,7 @@ import os # برای تشخیص سیستم‌عامل جهت مسیرهای پی
 # --- ثابت‌های پیش‌فرض و تنظیمات برنامه ---
 APP_NAME = "TelegramLocalTranslator_PyQt"
 APP_COMPANY = "MirzaMemarSolutions_PyQt" # برای QSettings
-APP_VERSION = "0.7.0" # افزایش نسخه به دلیل تغییرات معماری
+APP_VERSION = "0.7.1" # افزایش نسخه به دلیل تغییرات معماری
 
 DEFAULT_DATA_DIR_NAME = "TelegramTranslator_SharedData_PyQt"
 LOG_FILE_NAME = "pyqt_app_log_v2.txt" # نام فایل لاگ بدون تغییر
@@ -43,6 +43,13 @@ LOCAL_MODEL_DOWNLOAD_URL = (
 LOCAL_MODEL_CONTEXT_SIZE = 4096
 LOCAL_MODEL_MAX_OUTPUT_TOKENS = 2048
 LOCAL_MODEL_DEFAULT_THREADS = 0  # صفر یعنی انتخاب تطبیقی بر اساس CPU
+LOCAL_MODEL_EXPECTED_SIZE = 1348432160
+LOCAL_MODEL_SHA256 = "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942"
+
+# Pinned llama-cpp-python / llama.cpp commits required by Hy-MT3 hunyuan-dense.
+LOCAL_LLAMA_CPP_PYTHON_COMMIT = "c4efd1b38fdf97a6c6c132ae5fa8c80f6bfbd400"
+LOCAL_LLAMA_CPP_COMMIT = "56354d960f6da37d0de1d52f3cc5254b24298423"
+LOCAL_LLAMA_CPP_MINIMUM_COMMIT = "5a09582d80600fb5b0a8966e870061bddc8a3732"
 
 # --- ثابت‌های پیش‌فرض برای URLهای هر مسیر ترجمه (بدون تغییر) ---
 # این URLها توسط TranslationHandler به سرویس Node.js ارسال می‌شوند.

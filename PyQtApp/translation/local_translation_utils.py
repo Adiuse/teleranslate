@@ -84,6 +84,12 @@ def build_translation_prompt(source_text: str, target_language: str) -> str:
     return prompt + source_text
 
 
+def is_persian_language_code(language_code: str) -> bool:
+    """Recognize Persian language tags including regional variants such as fa-IR."""
+    code = (language_code or "").strip().lower().replace("_", "-")
+    return code == "persian" or code.split("-", 1)[0] == "fa"
+
+
 def calculate_max_new_tokens(
     prompt_token_count: int,
     context_size: int = 4096,
@@ -112,15 +118,15 @@ def resolve_cpu_threads(requested_threads: int = 0, cpu_count: int | None = None
 
 
 def select_runtime_profile(available_memory_bytes: int) -> tuple[int, int]:
-    """Select context and batch sizes from currently available physical memory."""
+    """Select conservative context and batch sizes using currently available RAM."""
     gib = 1024 ** 3
-    if available_memory_bytes < int(2.5 * gib):
+    if available_memory_bytes < int(3.5 * gib):
         raise MemoryError(
-            "RAM آزاد برای بارگذاری مدل Hy-MT3 کافی نیست (حداقل حدود ۲٫۵ گیگابایت لازم است). "
+            "RAM آزاد برای بارگذاری امن مدل Hy-MT3 کافی نیست (حداقل حدود ۳٫۵ گیگابایت لازم است). "
             "برنامه‌های دیگر را ببندید یا در اجرای بعدی Gemini را انتخاب کنید."
         )
-    if available_memory_bytes < 4 * gib:
+    if available_memory_bytes < 5 * gib:
         return 2048, 64
-    if available_memory_bytes < 6 * gib:
+    if available_memory_bytes < 7 * gib:
         return 3072, 96
     return 4096, 128
