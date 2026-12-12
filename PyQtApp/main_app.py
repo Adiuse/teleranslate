@@ -184,7 +184,7 @@ class LocalTranslatorApp(QMainWindow):
             self._log("TelegramManager به دلیل تنظیمات ناقص یا نامعتبر مقداردهی اولیه نشد.", constants.LOG_LEVEL_WARN)
 
 
-        # 6. نمونه‌سازی EmojiPickerDialog
+        # 7. نمونه‌سازی EmojiPickerDialog
         try:
             self.emoji_picker = EmojiPickerDialog(self)
             self._log("EmojiPickerDialog initialized successfully.", constants.LOG_LEVEL_DEBUG)
@@ -194,18 +194,18 @@ class LocalTranslatorApp(QMainWindow):
             QMessageBox.warning(self, "خطای رابط کاربری", "امکان بارگذاری انتخابگر ایموجی وجود ندارد. این قابلیت غیرفعال خواهد بود.")
 
 
-        # 7. مقداردهی اولیه اجزای UI
+        # 8. مقداردهی اولیه اجزای UI
         self._init_ui_components()
         self._log("UI components initialized.", constants.LOG_LEVEL_DEBUG)
 
-        # 8. تنظیم Layout اصلی پنجره
+        # 9. تنظیم Layout اصلی پنجره
         self._setup_main_window_layout()
         self._log("Main window layout setup complete.", constants.LOG_LEVEL_DEBUG)
 
-        # 9. اتصال سیگنال‌ها به اسلات‌ها
+        # 10. اتصال سیگنال‌ها به اسلات‌ها
         self._setup_connections()
 
-        # 10. تنظیمات و متغیرهای وضعیت اولیه برنامه
+        # 11. تنظیمات و متغیرهای وضعیت اولیه برنامه
         self.current_selected_chat_id = None
         self.current_selected_chat_title = "هیچ چتی انتخاب نشده"
         self._bulk_translation_in_progress = False
@@ -829,9 +829,8 @@ class LocalTranslatorApp(QMainWindow):
         else:
             self._log("DatabaseManager برای بارگذاری سایدبار در دسترس نیست.", constants.LOG_LEVEL_ERROR)
 
-    # متد _handle_connect_disconnect_telegram و توابع async آن (_connect_to_telegram_async, _disconnect_from_telegram_async)
-    # نیاز به تغییر ندارند مگر اینکه بخواهید وضعیت TranslationHandler را هم در اینجا مدیریت کنید (که بهتر است در خود TranslationHandler باشد)
-    # (کد این بخش‌ها از نسخه قبلی شما کپی شده و بدون تغییر عمده باقی می‌ماند)
+    # چرخه اتصال تلگرام با توجه به حالت Manual/Automatic مدیریت می‌شود؛
+    # در حالت Automatic، انتخاب، تأیید اتصال واقعی و failover نیز از همین مسیر هماهنگ می‌شوند.
     @pyqtSlot()
     def _handle_connect_disconnect_telegram(self):
         if self._telegram_reconfiguration_pending:
