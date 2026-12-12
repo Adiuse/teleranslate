@@ -7,6 +7,9 @@ from PyQtApp.translation.local_translation_utils import (
     resolve_cpu_threads,
     select_runtime_profile,
     is_persian_language_code,
+    is_simplified_chinese_language_code,
+    protect_translation_tokens,
+    restore_translation_tokens,
 )
 
 
@@ -20,6 +23,30 @@ class LocalTranslationUtilsTests(unittest.TestCase):
         self.assertTrue(is_persian_language_code("fa_AF"))
         self.assertTrue(is_persian_language_code("Persian"))
         self.assertFalse(is_persian_language_code("zh-CN"))
+
+    def test_simplified_chinese_language_code_detection(self):
+        self.assertTrue(is_simplified_chinese_language_code("zh"))
+        self.assertTrue(is_simplified_chinese_language_code("zh-CN"))
+        self.assertTrue(is_simplified_chinese_language_code("zh-Hans"))
+        self.assertFalse(is_simplified_chinese_language_code("zh-TW"))
+
+    def test_protected_translation_tokens_round_trip(self):
+        source = (
+            "Open https://example.com/a?id=42 and ping @user #release. "
+            "Keep `code`, {name}, 2026-12-12, 😀\n下一行"
+        )
+        protected, tokens = protect_translation_tokens(source)
+        self.assertTrue(tokens)
+        self.assertNotIn("https://example.com/a?id=42", protected)
+        self.assertNotIn("@user", protected)
+        self.assertNotIn("2026-12-12", protected)
+        self.assertEqual(restore_translation_tokens(protected, tokens), source)
+
+    def test_protected_translation_tokens_reject_missing_marker(self):
+        protected, tokens = protect_translation_tokens("See https://example.com")
+        marker = next(iter(tokens))
+        with self.assertRaises(ValueError):
+            restore_translation_tokens(protected.replace(marker, ""), tokens)
 
     def test_simplified_chinese_language_names(self):
         self.assertEqual(language_name("zh"), "Simplified Chinese")

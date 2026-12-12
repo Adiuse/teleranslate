@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 
 LANGUAGE_NAMES = {
     "fa": "Persian",
@@ -81,7 +83,9 @@ def build_translation_prompt(source_text: str, target_language: str) -> str:
         prompt += "Use Simplified Chinese characters (简体中文), not Traditional Chinese characters.\n"
     prompt += (
         "Preserve line breaks, URLs, @usernames, hashtags, code, placeholders, numbers, "
-        "emojis, and message formatting wherever possible. Do not add commentary.\n\n"
+        "emojis, and message formatting wherever possible. Keep every opaque marker ending in QXZ "
+        "exactly once and unchanged; do not translate, split, or duplicate markers. "
+        "Do not add commentary.\n\n"
     )
     return prompt + source_text
 
@@ -90,6 +94,75 @@ def is_persian_language_code(language_code: str) -> bool:
     """Recognize Persian language tags including regional variants such as fa-IR."""
     code = (language_code or "").strip().lower().replace("_", "-")
     return code == "persian" or code.split("-", 1)[0] == "fa"
+
+
+
+def is_simplified_chinese_language_code(language_code: str) -> bool:
+    """Recognize only Simplified Chinese tags accepted by this project."""
+    code = (language_code or "").strip().lower().replace("_", "-")
+    return code in {"zh", "zh-cn", "zh-hans", "zh-hans-cn", "zh-sg"}
+
+
+_PROTECTED_TEXT_PATTERN = re.compile(
+    r"\x60{3}[\s\S]*?\x60{3}"
+    r"|\x60[^\x60\r\n]+\x60"
+    r"|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
+    r"|(?:https?://|www\.)[^\s<>()]+"
+    r"|(?<![\w])@[A-Za-z0-9_]{2,}"
+    r"|(?<![\w])#[A-Za-z0-9_\u0080-\uFFFF]+"
+    r"|\{\{[^{}\r\n]+\}\}"
+    r"|\$\{[^{}\r\n]+\}"
+    r"|\{[A-Za-z_][A-Za-z0-9_.-]*\}"
+    r"|<[^>\s]+>"
+    r"|%[0-9$]*[sdif]"
+    r"|(?<![A-Za-z0-9_])\d+(?:[.,:/-]\d+)*(?![A-Za-z0-9_])"
+    r"|\r\n|\r|\n"
+)
+_EMOJI_PATTERN = re.compile(
+    r"(?:"
+    r"[\U0001F1E6-\U0001F1FF]{2}"
+    r"|[\U0001F300-\U0001FAFF](?:\uFE0F|\uFE0E)?"
+    r"(?:\u200D[\U0001F300-\U0001FAFF\u2600-\u27BF](?:\uFE0F|\uFE0E)?)*"
+    r"|[\u2600-\u27BF](?:\uFE0F|\uFE0E)?"
+    r"|[0-9#*]\uFE0F?\u20E3"
+    r")(?:[\U0001F3FB-\U0001F3FF])?"
+)
+
+
+def protect_translation_tokens(source_text: str) -> tuple[str, dict[str, str]]:
+    """Replace formatting-sensitive spans with unique opaque markers."""
+    if not source_text:
+        return source_text, {}
+
+    marker_prefix = "ZXQKEEP"
+    while marker_prefix in source_text:
+        marker_prefix = "Z" + marker_prefix
+
+    protected: dict[str, str] = {}
+
+    def replace_match(match: re.Match[str]) -> str:
+        marker = f"{marker_prefix}{len(protected):04d}QXZ"
+        protected[marker] = match.group(0)
+        return marker
+
+    protected_text = _PROTECTED_TEXT_PATTERN.sub(replace_match, source_text)
+    protected_text = _EMOJI_PATTERN.sub(replace_match, protected_text)
+    return protected_text, protected
+
+
+def restore_translation_tokens(
+    translated_text: str,
+    protected_tokens: dict[str, str],
+) -> str:
+    """Restore protected spans, rejecting missing or duplicated markers."""
+    for marker, original in protected_tokens.items():
+        if translated_text.count(marker) != 1:
+            raise ValueError(
+                "مدل یکی از بخش‌های محافظت‌شده متن (لینک، کد، عدد، قالب‌بندی یا ایموجی) "
+                "را حذف یا تغییر داده است؛ خروجی برای جلوگیری از خراب‌شدن پیام رد شد."
+            )
+        translated_text = translated_text.replace(marker, original, 1)
+    return translated_text
 
 
 def calculate_max_new_tokens(

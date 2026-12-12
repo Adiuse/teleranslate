@@ -19,6 +19,9 @@ from .local_translation_utils import (
     language_name,
     resolve_cpu_threads,
     select_runtime_profile,
+    is_simplified_chinese_language_code,
+    protect_translation_tokens,
+    restore_translation_tokens,
 )
 
 
@@ -45,6 +48,7 @@ class LocalModelWorker(QObject):
         self._stop_event = threading.Event()
         self._llm = None
         self._context_size = constants.LOCAL_MODEL_CONTEXT_SIZE
+        self._opencc_converter = None
 
     def request_stop(self) -> None:
         """Thread-safe stop request checked during download and streamed inference."""
@@ -360,7 +364,8 @@ class LocalModelWorker(QObject):
 
         try:
             target_language = language_name(target_language_code)
-            prompt = build_translation_prompt(source_text, target_language)
+            protected_source, protected_tokens = protect_translation_tokens(source_text)
+            prompt = build_translation_prompt(protected_source, target_language)
             prompt_tokens = len(self._llm.tokenize(prompt.encode("utf-8")))
             max_tokens = calculate_max_new_tokens(
                 prompt_tokens,
@@ -404,6 +409,22 @@ class LocalModelWorker(QObject):
             if not translated_text:
                 raise RuntimeError("مدل محلی خروجی ترجمه خالی برگرداند.")
 
+            if is_simplified_chinese_language_code(target_language_code):
+                try:
+                    if self._opencc_converter is None:
+                        from opencc import OpenCC
+                        self._opencc_converter = OpenCC("t2s")
+                except ImportError as error:
+                    raise RuntimeError(
+                        "برای تضمین خروجی چینی ساده‌شده، وابستگی OpenCC نصب نیست؛ "
+                        "PyQtApp/requirements-local.txt را نصب کنید."
+                    ) from error
+                translated_text = self._opencc_converter.convert(translated_text)
+
+            translated_text = restore_translation_tokens(
+                translated_text,
+                protected_tokens,
+            )
             self.translation_succeeded.emit(gumid, translated_text)
         except Exception as error:
             if not self._stop_event.is_set():
