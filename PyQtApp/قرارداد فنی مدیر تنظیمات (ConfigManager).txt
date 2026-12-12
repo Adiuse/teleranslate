@@ -1,0 +1,102 @@
+قرارداد فنی مدیر تنظیمات (ConfigManager)
+1. مقدمه و هدف
+
+کلاس ConfigManager مسئولیت مدیریت متمرکز تمام تنظیمات قابل پیکربندی برنامه PyQtApp را بر عهده دارد. این کلاس وظیفه خواندن تنظیمات از یک حافظه دائمی (مانند فایل .ini از طریق QSettings) هنگام شروع برنامه، ارائه این تنظیمات به سایر بخش‌های برنامه در طول اجرا، و ذخیره‌سازی تغییرات اعمال شده توسط کاربر (از طریق SettingsDialog یا سایر مکانیزم‌ها) را انجام می‌دهد. همچنین، این کلاس مسیرهای مهم برنامه مانند مسیر پوشه داده‌ها، مسیر دیتابیس، و مسیر فایل لاگ را مدیریت و مقداردهی اولیه می‌کند.
+
+2. وابستگی‌ها
+
+ماژول‌های استاندارد پایتون: os, sys, datetime
+کتابخانه PyQt6: QSettings (برای خواندن و نوشتن تنظیمات در پلتفرم‌های مختلف)، QStandardPaths (برای یافتن مسیرهای استاندارد سیستم مانند پوشه Documents).
+ماژول داخلی constants: برای دسترسی به مقادیر ثابت برنامه مانند نام‌های پیش‌فرض فایل‌ها و پوشه‌ها، URLهای پیش‌فرض، نام‌های اسکریپت پیش‌فرض، و سطوح مختلف لاگ. این وابستگی برای تعیین مقادیر پیش‌فرض در صورت عدم وجود تنظیمات قبلی، حیاتی است.
+3. خصوصیات (Attributes) اصلی کلاس
+
+self.settings: QSettings: نمونه‌ای از QSettings که برای تعامل با مکانیزم ذخیره‌سازی تنظیمات سیستم استفاده می‌شود. با company_name و app_name مقداردهی اولیه می‌شود.
+self._log_filepath: str | None: مسیر کامل فایل لاگ برنامه. در ابتدا None است و توسط _initialize_log_file_path_early و init_paths_and_settings مقداردهی می‌شود.
+self._default_script_paths: dict: دیکشنری برای نگهداری مسیرهای کامل پیش‌فرض برای 4 اسکریپت ترجمه. کلیدهای این دیکشنری شناسه‌هایی مانند "incoming_high" هستند و مقادیر، مسیرهای کامل ساخته شده توسط _build_default_script_path می‌باشند.
+self.data_dir: str: مسیر کامل پوشه داده‌های مشترک برنامه.
+self.target_lang_for_outgoing: str: کد زبان پیش‌فرض برای ترجمه پیام‌های خروجی.
+self.db_path: str: مسیر کامل فایل دیتابیس SQLite برنامه.
+4. متدهای اصلی و رفتار آن‌ها
+
+__init__(self, company_name: str, app_name: str):
+
+سازنده کلاس. company_name و app_name را برای مقداردهی اولیه QSettings دریافت می‌کند.
+_default_script_paths را به عنوان یک دیکشنری خالی مقداردهی اولیه می‌کند.
+متد init_paths_and_settings() را برای مقداردهی اولیه مسیرها و تنظیمات فراخوانی می‌کند.
+_initialize_log_file_path_early(self):
+
+یک متد داخلی که سعی می‌کند مسیر فایل لاگ را در مراحل اولیه مقداردهی کند، حتی قبل از اینکه data_dir به طور کامل از تنظیمات خوانده شود. این کار برای ثبت لاگ‌های مربوط به خود فرآیند بارگذاری تنظیمات مفید است.
+از QStandardPaths و constants.DEFAULT_DATA_DIR_NAME برای یافتن یا ایجاد پوشه داده‌های پیش‌فرض (در صورت عدم وجود تنظیم data_dir) استفاده می‌کند.
+مسیر فایل لاگ (_log_filepath) را بر اساس پوشه داده‌ها و constants.LOG_FILE_NAME تعیین می‌کند.
+اگر پوشه داده‌ها یا فایل لاگ وجود نداشته باشد، سعی در ایجاد آن‌ها می‌کند.
+_build_default_script_path(self, script_name: str) -> str:
+
+یک متد داخلی و بسیار مهم که مسئول ساخت مسیر کامل پیش‌فرض برای یک فایل اسکریپت (با نام script_name که از constants.py می‌آید) است.
+این متد باید بر اساس ساختار دقیق پوشه‌بندی پروژه و اینکه برنامه در حالت توسعه اجرا می‌شود یا به صورت یک فایل اجرایی بسته بندی شده (frozen)، مسیر صحیح را تعیین کند.
+در حالت frozen (بسته بندی شده)، معمولاً از sys._MEIPASS برای یافتن مسیر پایه استفاده می‌کند.
+در حالت توسعه، باید بر اساس محل قرارگیری فایل config_manager.py و پوشه حاوی اسکریپت‌های ترجمه (مثلاً NodeJsTranslator)، مسیر نسبی یا مطلق صحیح را محاسبه کند. صحت عملکرد این متد برای بارگذاری اسکریپت‌های پیش‌فرض در اولین اجرا یا زمانی که کاربر مسیری را تنظیم نکرده، حیاتی است و نیاز به تطبیق دقیق با ساختار پروژه دارد.
+اگر script_name خالی باشد یا نتواند مسیر معتبری بسازد، یک رشته خالی یا مسیر نسبی به عنوان fallback برمی‌گرداند.
+init_paths_and_settings(self):
+
+ابتدا _initialize_log_file_path_early() را فراخوانی می‌کند.
+مقدار data_dir را از تنظیمات می‌خواند (یا از مقدار پیش‌فرض constants.DEFAULT_DATA_DIR_NAME و QStandardPaths استفاده می‌کند).
+مقدار target_lang_for_outgoing را از تنظیمات می‌خواند (یا از مقدار پیش‌فرض "en" یا یک ثابت در constants استفاده می‌کند).
+با استفاده از _build_default_script_path و نام‌های اسکریپت تعریف شده در constants.py (مانند constants.DEFAULT_INCOMING_HIGH_PRIORITY_SCRIPT_NAME)، دیکشنری _default_script_paths را برای 4 سناریوی ترجمه مقداردهی می‌کند.
+اگر پوشه data_dir وجود نداشته باشد، آن را ایجاد می‌کند.
+مسیر db_path و _log_filepath (مجدداً برای اطمینان پس از تعیین نهایی data_dir) را تنظیم می‌کند.
+پیام‌های لاگ مربوط به مقداردهی اولیه مسیرها و تنظیمات را ثبت می‌کند.
+_log_message(self, message: str, level: str):
+
+یک متد داخلی برای ثبت پیام‌های لاگ با فرمت استاندارد (شامل timestamp، سطح لاگ، و نام کلاس).
+پیام‌ها هم در کنسول چاپ می‌شوند و هم (اگر _log_filepath معتبر باشد) در فایل لاگ نوشته می‌شوند.
+در صورت بروز خطا هنگام نوشتن در فایل لاگ، از آن صرف‌نظر می‌کند تا برنامه متوقف نشود.
+متدهای Getter عمومی:
+
+get_data_dir(self) -> str: مقدار self.data_dir را برمی‌گرداند.
+get_target_lang_for_outgoing(self) -> str: مقدار self.target_lang_for_outgoing را برمی‌گرداند.
+get_db_path(self) -> str: مقدار self.db_path را برمی‌گرداند.
+get_log_filepath(self) -> str | None: مقدار self._log_filepath را برمی‌گرداند.
+get_setting(self, group: str, key: str, fallback_value: any = None, setting_type: type = str) -> any: یک متد عمومی برای خواندن هر نوع تنظیم دلخواه از QSettings با استفاده از گروه و کلید. این متد توسط SettingsDialog برای خواندن تنظیمات تلگرام و پروکسی استفاده می‌شود.
+متدهای Getter برای 8 تنظیم جدید ترجمه:
+
+به ازای هر یک از 8 تنظیم (4 URL و 4 مسیر اسکریپت)، یک متد getter اختصاصی وجود دارد (مثلاً get_incoming_high_priority_gemini_url_config(), get_incoming_high_priority_script_path_config()).
+هر متد سعی می‌کند مقدار را از self.settings.value("کلید_مناسب_ذخیره_سازی", مقدار_پیش_فرض, type=str) بخواند.
+مقدار پیش‌فرض برای URL ها: مستقیماً از ثابت‌های مربوطه در constants.py گرفته می‌شود (مثلاً constants.DEFAULT_INCOMING_HIGH_PRIORITY_GEMINI_URL).
+مقدار پیش‌فرض برای مسیرهای اسکریپت: از دیکشنری self._default_script_paths (که توسط _build_default_script_path مقداردهی شده) گرفته می‌شود (مثلاً self._default_script_paths.get("incoming_high", "")).
+این متدها دیگر آرگومانی برای مقدار پیش‌فرض از خارج کلاس دریافت نمی‌کنند.
+متدهای Setter عمومی:
+
+set_data_dir(self, value: str): مقدار data_dir را در self.settings و self.data_dir به‌روز می‌کند. همچنین مسیرهای وابسته (db_path, _log_filepath) را مجدداً تنظیم و در صورت نیاز پوشه داده جدید یا فایل لاگ را ایجاد می‌کند. شامل مدیریت خطا برای ایجاد پوشه/فایل است.
+set_target_lang_for_outgoing(self, value: str): مقدار target_lang_for_outgoing را در self.settings و self.target_lang_for_outgoing به‌روز می‌کند.
+متدهای Setter برای 8 تنظیم جدید ترجمه:
+
+به ازای هر یک از 8 تنظیم، یک متد setter اختصاصی وجود دارد (مثلاً set_incoming_high_priority_gemini_url_config(value: str), set_incoming_high_priority_script_path_config(value: str)).
+هر متد مقدار داده شده را با کلید مناسب در self.settings.setValue("کلید_مناسب_ذخیره_سازی", value) ذخیره می‌کند.
+save_all_settings(self):
+
+متد self.settings.sync() را فراخوانی می‌کند تا اطمینان حاصل شود تمام تغییرات اعمال شده بر روی QSettings در حافظه دائمی (فایل .ini یا رجیستری) نوشته شده‌اند.
+یک پیام لاگ مبنی بر ذخیره شدن تنظیمات ثبت می‌کند.
+5. نحوه ذخیره‌سازی تنظیمات (کلیدها در QSettings)
+
+تنظیمات اصلی:
+data_dir: کلید "data_dir"
+target_lang_outgoing: کلید "target_lang_outgoing"
+تنظیمات 8 گانه ترجمه: از یک ساختار گروهی استفاده می‌کنند:
+Translator/Incoming/HighPriority/GeminiURL
+Translator/Incoming/HighPriority/ScriptPath
+Translator/Incoming/LowPriority/GeminiURL
+Translator/Incoming/LowPriority/ScriptPath
+Translator/Outgoing/HighPriority/GeminiURL
+Translator/Outgoing/HighPriority/ScriptPath
+Translator/Outgoing/LowPriority/GeminiURL
+Translator/Outgoing/LowPriority/ScriptPath
+سایر تنظیمات (مانند تلگرام و پروکسی): مستقیماً توسط SettingsDialog با کلیدهای گروهی مانند "Telegram/api_id" یا "TelegramProxy/enabled" در QSettings نوشته و خوانده می‌شوند. ConfigManager برای این موارد متد getter/setter اختصاصی ندارد و SettingsDialog از config_manager.settings.value() و config_manager.settings.setValue() استفاده می‌کند.
+6. مدیریت خطا و لاگینگ
+
+کلاس ConfigManager به طور گسترده از متد _log_message برای ثبت رویدادها، مقادیر تنظیمات، و خطاها استفاده می‌کند.
+در متدهایی مانند init_paths_and_settings و set_data_dir، تلاش برای ایجاد پوشه‌ها و فایل‌ها در بلوک try-except انجام می‌شود تا در صورت بروز خطا، برنامه متوقف نشده و اطلاعات کافی لاگ شود.
+متد _initialize_log_file_path_early برای این طراحی شده که حتی اگر در مراحل اولیه بارگذاری تنظیمات مشکلی پیش آید، امکان لاگ کردن وجود داشته باشد.
+7. نکات مهم پیاده‌سازی
+
+اهمیت _build_default_script_path: این متد برای اطمینان از عملکرد صحیح برنامه در اولین اجرا یا زمانی که کاربر مسیرهای اسکریپت را تنظیم نکرده، بسیار حیاتی است. پیاده‌سازی آن باید به دقت با ساختار واقعی پوشه‌بندی پروژه (محل قرارگیری اسکریپت‌های .js نسبت به کد پایتون) مطابقت داده شود.
+وابستگی به constants.py: صحت مقادیر ثابت تعریف شده در constants.py (نام‌های پیش‌فرض، URL های پیش‌فرض، نام‌های فایل) برای عملکرد صحیح مقادیر پیش‌فرض در ConfigManager ضروری است.

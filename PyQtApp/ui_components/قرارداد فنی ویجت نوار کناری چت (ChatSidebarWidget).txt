@@ -1,0 +1,117 @@
+قرارداد فنی ویجت نوار کناری چت (ChatSidebarWidget)
+فایل: chat_sidebar_widget.py
+
+1. مقدمه و هدف
+
+کلاس ChatSidebarWidget یک مولفه رابط کاربری (UI) در برنامه PyQtApp است که وظیفه نمایش لیستی از چت‌های کاربر را در یک نوار کناری بر عهده دارد. این ویجت به کاربر اجازه می‌دهد تا چت مورد نظر خود را برای مشاهده پیام‌ها و تعامل انتخاب کند. هر آیتم در لیست چت، اطلاعاتی مانند عکس پروفایل (یا آیکون پیش‌فرض نوع چت)، عنوان چت، و پیش‌نمایش آخرین پیام را نمایش می‌دهد.
+
+2. وابستگی‌ها
+
+ماژول‌های استاندارد پایتون: os.
+کتابخانه PyQt6: QWidget, QVBoxLayout, QListWidget, QListWidgetItem, QLabel, QHBoxLayout, Qt, pyqtSignal, QSize, pyqtSlot, QIcon, QPixmap.
+ماژول داخلی پروژه:
+..constants: برای دسترسی به ثابت‌های مربوط به انواع چت (مانند CHAT_TYPE_USER, CHAT_TYPE_GROUP).
+3. خصوصیات (Attributes) اصلی کلاس
+
+chat_list_widget: QListWidget: ویجت اصلی QListWidget که آیتم‌های چت را نمایش می‌دهد.
+_icon_paths_cache: dict: دیکشنری برای کش کردن مسیرهای فایل آیکون‌های پیش‌فرض برای انواع مختلف چت (user, group, channel, bot, unknown) جهت افزایش سرعت و جلوگیری از خواندن مکرر از دیسک.
+_current_selected_chat_id: str | None: شناسه (chat_id) چتی که در حال حاضر توسط کاربر انتخاب و هایلایت شده است.
+4. سیگنال‌های (Signals) اصلی کلاس
+
+chat_selected_signal = pyqtSignal(str, str): هنگامی که کاربر روی یک آیتم چت در لیست کلیک می‌کند، این سیگنال با دو پارامتر ارسال می‌شود:
+chat_id (رشته): شناسه چت انتخاب شده.
+chat_title (رشته): عنوان چت انتخاب شده.
+5. کلاس داخلی ChatListItemWidget(QWidget)
+
+این یک کلاس ویجت سفارشی است که برای نمایش هر آیتم در QListWidget استفاده می‌شود و ظاهر و چیدمان هر ردیف چت را مدیریت می‌کند.
+
+خصوصیات اصلی ChatListItemWidget:
+profile_pic_label: QLabel: برای نمایش عکس پروفایل یا آیکون نوع چت.
+title_label: QLabel: برای نمایش عنوان/نام چت.
+preview_label: QLabel: برای نمایش پیش‌نمایش آخرین پیام (در صورت وجود).
+متدهای اصلی ChatListItemWidget:
+__init__: سازنده ویجت. چیدمان داخلی (شامل عکس، عنوان، و پیش‌نمایش) را ایجاد کرده و update_visuals را فراخوانی می‌کند.
+_set_photo: عکس پروفایل یا آیکون پیش‌فرض را بارگذاری، مقیاس‌بندی (با حفظ نسبت و برش از مرکز برای پر کردن PROFILE_PIC_SIZE یا DEFAULT_ICON_SIZE) و در profile_pic_label نمایش می‌دهد. استایل‌دهی (مانند گرد کردن عکس پروفایل) را نیز انجام می‌دهد.
+update_visuals: محتوای ویجت (عنوان، عکس/آیکون، پیش‌نمایش) را بر اساس داده‌های جدید به‌روز می‌کند.
+set_title_bold: فونت عنوان چت را بر اساس اینکه آیا چت انتخاب شده است یا خیر، bold یا normal می‌کند.
+6. متدهای اصلی و رفتار ChatSidebarWidget
+
+__init__(self, parent=None):
+
+سازنده کلاس. _load_default_icons() را برای بارگذاری و کش کردن مسیر آیکون‌های پیش‌فرض فراخوانی می‌کند.
+متد _init_ui() را برای ساخت رابط کاربری ویجت (شامل QListWidget) فراخوانی می‌کند.
+_current_selected_chat_id را None مقداردهی اولیه می‌کند.
+_init_ui(self):
+
+چیدمان اصلی ویجت (QVBoxLayout) را ایجاد می‌کند.
+QListWidget (self.chat_list_widget) را نمونه‌سازی کرده و استایل‌دهی اولیه (مانند حذف بوردر، رنگ پس‌زمینه، رنگ هایلایت آیتم انتخاب شده) را روی آن اعمال می‌کند.
+سیگنال itemClicked از chat_list_widget را به اسلات _on_chat_item_clicked متصل می‌کند.
+حداقل و حداکثر عرض پیشنهادی برای سایدبار را تنظیم می‌کند.
+_load_default_icons(self):
+
+مسیرهای فایل آیکون‌های پیش‌فرض (مانند user_icon.svg, group_icon.svg, و غیره که نام آن‌ها از constants.py برای انواع چت خوانده می‌شود) را از پوشه ICONS_DIR (که مسیر آن در ابتدای فایل محاسبه شده) بارگذاری کرده و در دیکشنری _icon_paths_cache ذخیره می‌کند.
+در صورت عدم یافتن یک آیکون خاص، از یک آیکون fallback (معمولاً default_avatar.svg) استفاده می‌کند. اگر حتی آیکون fallback هم یافت نشود، پیام خطا چاپ می‌کند.
+_get_default_icon_path_for_chat_type(self, chat_type: str) -> str | None:
+
+مسیر آیکون پیش‌فرض کش شده را برای chat_type داده شده برمی‌گرداند. برای انواع چت private و supergroup به ترتیب از آیکون‌های user و group استفاده می‌کند.
+add_chat_item(self, chat_id: str, title: str, chat_type: str, profile_photo_local_path: str | None, last_message_preview: str | None, unread_count: int, select_item: bool, add_to_top: bool):
+
+متد اصلی برای افزودن یک چت جدید به لیست یا به‌روزرسانی یک چت موجود.
+ورودی‌ها: اطلاعات کامل یک چت شامل chat_id, title, chat_type, مسیر عکس پروفایل محلی، پیش‌نمایش آخرین پیام، تعداد پیام‌های خوانده نشده (فعلاً استفاده نمی‌شود)، و دو فلگ select_item (آیا این آیتم باید پس از افزودن/به‌روزرسانی انتخاب شود) و add_to_top (آیا آیتم باید به بالای لیست اضافه شود یا به انتها).
+رفتار:
+ابتدا با find_item_by_chat_id بررسی می‌کند که آیا آیتمی با chat_id داده شده از قبل در لیست وجود دارد یا خیر.
+اگر آیتم موجود باشد (به‌روزرسانی): ویجت سفارشی (ChatListItemWidget) مربوط به آن آیتم را گرفته و متد update_visuals آن را با اطلاعات جدید فراخوانی می‌کند. اگر add_to_top True باشد و آیتم در بالای لیست نباشد، آیتم را از موقعیت فعلی برداشته و به ابتدای (insertItem(0, ...)) لیست منتقل می‌کند.
+اگر آیتم جدید باشد (افزودن):
+یک QListWidgetItem جدید ایجاد کرده و chat_id و chat_type را به عنوان داده کاربر (Qt.ItemDataRole.UserRole) به آن متصل می‌کند.
+یک ویجت ChatListItemWidget جدید با اطلاعات چت ایجاد می‌کند.
+اندازه آیتم QListWidgetItem را بر اساس sizeHint ویجت سفارشی تنظیم می‌کند.
+QListWidgetItem را بسته به مقدار add_to_top به ابتدا یا انتهای chat_list_widget اضافه می‌کند.
+ویجت سفارشی را به عنوان ویجت نمایش دهنده برای QListWidgetItem با setItemWidget تنظیم می‌کند.
+اگر select_item True باشد، متد highlight_chat را با chat_id فراخوانی می‌کند.
+populate_chats(self, chat_list_data: list[dict]):
+
+لیستی از دیکشنری‌ها (chat_list_data) که هر کدام اطلاعات یک چت را دارند، دریافت می‌کند.
+ابتدا با clear_items() تمام آیتم‌های موجود در لیست را پاک می‌کند.
+سپس برای هر دیکشنری در chat_list_data، متد add_chat_item را برای افزودن آن به chat_list_widget فراخوانی می‌کند (معمولاً با add_to_top=False و select_item=False).
+find_item_by_chat_id(self, chat_id: str) -> QListWidgetItem | None:
+
+در chat_list_widget جستجو کرده و QListWidgetItemای را که داده کاربر آن با chat_id داده شده مطابقت دارد، برمی‌گرداند. اگر یافت نشود، None برمی‌گرداند.
+highlight_chat(self, chat_id: str | None):
+
+_current_selected_chat_id را با chat_id ورودی به‌روز می‌کند.
+تمام آیتم‌های لیست را پیمایش کرده و:
+آیتمی که chat_id آن با chat_id ورودی مطابقت دارد را با setSelected(True) هایلایت می‌کند (معمولاً تغییر رنگ پس‌زمینه توسط stylesheet).
+عنوان ویجت سفارشی (ChatListItemWidget) آن آیتم را با set_title_bold(True) برجسته (bold) می‌کند.
+برای سایر آیتم‌ها، هایلایت و برجستگی عنوان را برمی‌دارد (setSelected(False), set_title_bold(False)).
+آیتم هدف را به عنوان آیتم فعلی (setCurrentItem) QListWidget تنظیم کرده و به آن اسکرول می‌کند (scrollToItem) تا در صورت نیاز در محدوده دید قرار گیرد.
+clear_items(self):
+
+تمام آیتم‌ها را از chat_list_widget پاک می‌کند و _current_selected_chat_id را None می‌کند.
+_on_chat_item_clicked(self, item: QListWidgetItem) (اسلات):
+
+هنگامی که کاربر روی یک آیتم در chat_list_widget کلیک می‌کند، این اسلات فراخوانی می‌شود.
+chat_id و عنوان چت را از آیتم کلیک شده استخراج می‌کند.
+متد highlight_chat را با chat_id فراخوانی می‌کند تا آیتم کلیک شده هایلایت شود.
+سیگنال chat_selected_signal را با chat_id و عنوان چت ارسال می‌کند تا به LocalTranslatorApp اطلاع داده شود که چت فعال تغییر کرده است.
+get_selected_chat_id(self) -> str | None:
+
+مقدار _current_selected_chat_id (شناسه چت هایلایت شده فعلی) را برمی‌گرداند.
+7. ورودی‌ها و خروجی‌های اصلی
+
+ورودی‌های اصلی:
+لیستی از داده‌های چت از طریق متد populate_chats (معمولاً از LocalTranslatorApp که داده‌ها را از DatabaseManager می‌خواند).
+داده‌های یک چت خاص از طریق متد add_chat_item (برای افزودن یا به‌روزرسانی تکی).
+کلیک کاربر روی آیتم‌های لیست.
+خروجی‌های اصلی (از طریق سیگنال):
+chat_selected_signal: شناسه و عنوان چتی که توسط کاربر انتخاب شده است.
+8. مدیریت وضعیت و خطا
+
+مسیر پوشه آیکون‌ها (ICONS_DIR) در ابتدای فایل محاسبه می‌شود و در صورت عدم موفقیت در یافتن پوشه یا فایل‌های آیکون، پیام‌های هشدار یا خطا چاپ می‌شوند.
+_icon_paths_cache برای مدیریت بهینه آیکون‌ها استفاده می‌شود.
+وضعیت انتخاب فعلی (_current_selected_chat_id) به صورت داخلی نگهداری و مدیریت می‌شود.
+9. نکات پیاده‌سازی و طراحی
+
+استفاده از QListWidget با ویجت‌های سفارشی: به جای استفاده از QListWidgetItem های استاندارد، از یک ویجت سفارشی (ChatListItemWidget) برای هر آیتم استفاده شده است که امکان نمایش پیچیده‌تر و استایل‌دهی بهتری را فراهم می‌کند.
+تفکیک نمایش از داده: ChatListItemWidget مسئول نمایش داده‌های یک چت است، در حالی که ChatSidebarWidget مسئول مدیریت لیست کلی و تعاملات کاربر است.
+به‌روزرسانی و افزودن آیتم به بالا: منطق add_chat_item قادر به تشخیص آیتم‌های موجود و به‌روزرسانی آن‌ها یا افزودن آیتم‌های جدید به ابتدا یا انتهای لیست است.
+هایلایت کردن و اسکرول خودکار: با انتخاب یک چت، آیتم مربوطه در لیست هایلایت شده و در صورت نیاز به آن اسکرول می‌شود

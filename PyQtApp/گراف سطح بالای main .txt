@@ -1,0 +1,71 @@
+{
+  "graphTitle": "گراف ارتباطی سطح بالای LocalTranslatorApp",
+  "nodes": [
+    {"id": "LocalTranslatorApp", "label": "LocalTranslatorApp (main_app.py)", "type": "MainClass", "group": 1},
+    {"id": "ConfigManager", "label": "ConfigManager (config_manager.py)", "type": "CoreModule", "group": 2},
+    {"id": "DatabaseManager", "label": "DatabaseManager (database_manager.py)", "type": "CoreModule", "group": 2},
+    {"id": "TelegramManager", "label": "TelegramManager (telegram_manager.py)", "type": "CoreModule", "group": 2},
+    {"id": "TranslationHandler", "label": "TranslationHandler (translation_handler.py)", "type": "CoreModule", "group": 2, "notes": "Placeholder in case of import error"},
+    {"id": "constants", "label": "constants (constants.py)", "type": "UtilityModule", "group": 3},
+    {"id": "utils", "label": "utils (utils.py)", "type": "UtilityModule", "group": 3},
+    {"id": "TopBarWidget", "label": "TopBarWidget", "type": "UIComponent", "group": 4},
+    {"id": "ChatSidebarWidget", "label": "ChatSidebarWidget", "type": "UIComponent", "group": 4},
+    {"id": "MessageAreaWidget", "label": "MessageAreaWidget", "type": "UIComponent", "group": 4},
+    {"id": "InputAreaWidget", "label": "InputAreaWidget", "type": "UIComponent", "group": 4},
+    {"id": "LogDisplayWidget", "label": "LogDisplayWidget", "type": "UIComponent", "group": 4},
+    {"id": "SettingsDialog", "label": "SettingsDialog (settings_dialog.py)", "type": "UIComponent", "group": 4},
+    {"id": "EmojiPickerDialog", "label": "EmojiPickerDialog", "type": "UIComponent", "group": 4},
+    {"id": "PyQt6", "label": "PyQt6 (External Library)", "type": "ExternalLib", "group": 5},
+    {"id": "qtinter", "label": "qtinter (External Library)", "type": "ExternalLib", "group": 5},
+    {"id": "Telethon", "label": "Telethon (External Library)", "type": "ExternalLib", "group": 5, "notes": "Used via TelegramManager"},
+    {"id": "asyncio", "label": "asyncio (Python Standard Library)", "type": "ExternalLib", "group": 5}
+  ],
+  "edges": [
+    // Instantiations by LocalTranslatorApp
+    {"source": "LocalTranslatorApp", "target": "ConfigManager", "label": "instantiates", "interaction": "creates_instance_of"},
+    {"source": "LocalTranslatorApp", "target": "DatabaseManager", "label": "instantiates", "interaction": "creates_instance_of"},
+    {"source": "LocalTranslatorApp", "target": "TelegramManager", "label": "instantiates", "interaction": "conditionally_creates_instance_of", "details": "_initialize_telegram_manager"},
+    {"source": "LocalTranslatorApp", "target": "TranslationHandler", "label": "instantiates", "interaction": "creates_instance_of"},
+    {"source": "LocalTranslatorApp", "target": "TopBarWidget", "label": "instantiates", "interaction": "creates_instance_of"},
+    {"source": "LocalTranslatorApp", "target": "ChatSidebarWidget", "label": "instantiates", "interaction": "creates_instance_of"},
+    {"source": "LocalTranslatorApp", "target": "MessageAreaWidget", "label": "instantiates", "interaction": "creates_instance_of"},
+    {"source": "LocalTranslatorApp", "target": "InputAreaWidget", "label": "instantiates", "interaction": "creates_instance_of"},
+    {"source": "LocalTranslatorApp", "target": "LogDisplayWidget", "label": "instantiates", "interaction": "creates_instance_of"},
+    {"source": "LocalTranslatorApp", "target": "EmojiPickerDialog", "label": "instantiates", "interaction": "creates_instance_of"},
+    {"source": "LocalTranslatorApp", "target": "SettingsDialog", "label": "instantiates_on_demand", "interaction": "creates_instance_in_method", "details": "_open_settings_dialog"},
+
+    // Method calls from LocalTranslatorApp to Core Modules
+    {"source": "LocalTranslatorApp", "target": "ConfigManager", "label": "calls_methods", "interaction": "gets_settings_and_paths", "details": "get_data_dir, get_setting, get_log_filepath, etc."},
+    {"source": "LocalTranslatorApp", "target": "DatabaseManager", "label": "calls_methods", "interaction": "manages_db_data", "details": "upsert_message_data, get_messages_for_chat, upsert_chat_info, get_all_chats, etc."},
+    {"source": "LocalTranslatorApp", "target": "TelegramManager", "label": "calls_methods", "interaction": "manages_telegram_connection_and_data", "details": "connect, disconnect, is_connected, get_me, get_dialogs, download_profile_photo, get_chat_history, client.send_message (via _send_message_via_telethon)"},
+    {"source": "LocalTranslatorApp", "target": "TranslationHandler", "label": "calls_methods", "interaction": "manages_translation_queue", "details": "add_to_translation_queue, stop_all_translations, is_queue_idle, get_pending_count"},
+
+    // Signal connections (simplified - showing LocalTranslatorApp as central hub)
+    // Signals from UI components to LocalTranslatorApp slots
+    {"source": "TopBarWidget", "target": "LocalTranslatorApp", "label": "emits_signal_to", "interaction": "user_actions", "details": "settings_button_clicked -> _open_settings_dialog, translate_requests -> _handle_translate_*"},
+    {"source": "ChatSidebarWidget", "target": "LocalTranslatorApp", "label": "emits_signal_to", "interaction": "chat_selection", "details": "chat_selected_signal -> _handle_chat_selected_from_sidebar"},
+    {"source": "InputAreaWidget", "target": "LocalTranslatorApp", "label": "emits_signal_to", "interaction": "send_message_request", "details": "send_message_requested -> _handle_send_user_message_from_pyqt, emoji_button_clicked -> show_emoji_picker"},
+    {"source": "MessageAreaWidget", "target": "LocalTranslatorApp", "label": "emits_signal_to", "interaction": "scroll_event", "details": "scrolled_to_top_requested_signal -> _handle_scrolled_to_top"},
+    {"source": "EmojiPickerDialog", "target": "LocalTranslatorApp", "label": "emits_signal_to", "interaction": "emoji_selection", "details": "emoji_selected -> insert_emoji_in_input"},
+    {"source": "SettingsDialog", "target": "LocalTranslatorApp", "label": "emits_signal_to", "interaction": "settings_saved", "details": "settings_saved_signal -> _handle_settings_saved"},
+
+    // Signals from Core Modules to LocalTranslatorApp slots
+    {"source": "TranslationHandler", "target": "LocalTranslatorApp", "label": "emits_signal_to", "interaction": "translation_events", "details": "log_message_signal -> _log, translation_completed -> _handle_translation_completed, etc."},
+
+    // Signals from LocalTranslatorApp to UI components
+    {"source": "LocalTranslatorApp", "target": "LogDisplayWidget", "label": "emits_signal_to", "interaction": "updates_log_view", "details": "log_message_to_widget_signal -> append_log_message"},
+    {"source": "LocalTranslatorApp", "target": "TopBarWidget", "label": "emits_signal_to", "interaction": "updates_telegram_status", "details": "telegram_user_info_signal -> update_telegram_button_status"},
+    {"source": "LocalTranslatorApp", "target": "MessageAreaWidget", "label": "emits_signal_to", "interaction": "updates_message_view", "details": "new_telegram_message_signal (indirectly via _process_telethon_new_message), update_specific_message_signal -> _handle_update_specific_message_in_ui"},
+    {"source": "LocalTranslatorApp", "target": "ChatSidebarWidget", "label": "emits_signal_to", "interaction": "updates_chat_list", "details": "update_sidebar_signal -> _load_and_populate_sidebar_slot"},
+
+    // Usage of Utility Modules
+    {"source": "LocalTranslatorApp", "target": "constants", "label": "uses", "interaction": "reads_constants"},
+    {"source": "LocalTranslatorApp", "target": "utils", "label": "uses_function", "interaction": "calls_log_function", "details": "log_to_console_and_file (via self._log)"},
+
+    // Usage of External Libraries (high-level)
+    {"source": "LocalTranslatorApp", "target": "PyQt6", "label": "uses_framework", "interaction": "builds_ui_and_handles_events"},
+    {"source": "LocalTranslatorApp", "target": "qtinter", "label": "uses_for", "interaction": "asyncio_integration_with_qt"},
+    {"source": "LocalTranslatorApp", "target": "asyncio", "label": "uses_for", "interaction": "concurrent_operations", "details": "asyncio.create_task, async def methods"},
+    {"source": "LocalTranslatorApp", "target": "Telethon", "label": "interacts_via", "interaction": "telegram_communication", "details": "Primarily through TelegramManager"}
+  ]
+}

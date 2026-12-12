@@ -1,0 +1,101 @@
+قرارداد فنی مدیر تلگرام (TelegramManager)
+1. مقدمه و هدف
+
+کلاس TelegramManager به عنوان یک واسط سطح بالا برای تعامل با کتابخانه Telethon طراحی شده است. هدف اصلی این کلاس، کپسوله کردن منطق مربوط به اتصال، احراز هویت، و انجام عملیات رایج با API تلگرام (مانند دریافت لیست چت‌ها، تاریخچه پیام‌ها، و دانلود عکس پروفایل) است. این کلاس سعی در مدیریت خطاهای رایج، مدیریت وضعیت اتصال، و ساده‌سازی فرآیندهای مربوط به تلگرام برای سایر بخش‌های برنامه PyQtApp دارد. همچنین، از لاگینگ برای ثبت رویدادها و خطاهای مهم استفاده می‌کند.
+
+2. وابستگی‌ها
+
+ماژول‌های استاندارد پایتون: asyncio (برای برنامه‌نویسی ناهمزمان)، logging (برای ثبت وقایع).
+کتابخانه Telethon: برای تمام تعاملات با API تلگرام (TelegramClient, errors, types as telethon_types).
+3. کلاس‌های خطای سفارشی
+
+برای مدیریت بهتر خطاهای خاص این ماژول، چند کلاس خطای سفارشی تعریف شده‌اند که همگی از Exception ارث‌بری می‌کنند:
+
+TelegramManagerError(Exception): کلاس پایه برای تمام خطاهای خاص TelegramManager.
+AuthenticationError(TelegramManagerError): برای خطاهایی که در طول فرآیند احراز هویت (مانند کد نامعتبر، نیاز به رمز عبور دومرحله‌ای، یا نام کاربری/شماره تلفن نامعتبر) رخ می‌دهند.
+ProxyError(TelegramManagerError): برای خطاهایی که به طور خاص به مشکلات اتصال از طریق پروکسی مربوط می‌شوند.
+4. خصوصیات (Attributes) اصلی کلاس
+
+self.api_id: int: شناسه API تلگرام (باید عدد صحیح باشد).
+self.api_hash: str: رشته هش API تلگرام.
+self.phone_number: str: شماره تلفن کاربر برای احراز هویت.
+self.session_name: str: نام فایل جلسه (session) که توسط Telethon برای ذخیره وضعیت احراز هویت استفاده می‌شود (پیش‌فرض: 'my_telegram_session').
+self.proxy_config: dict | None: دیکشنری حاوی تنظیمات پروکسی (در صورت استفاده). این دیکشنری مستقیماً به Telethon پاس داده می‌شود.
+self.me_user_id: int | None: شناسه کاربری (ID) کاربر لاگین شده پس از احراز هویت موفق.
+self.client: TelegramClient: نمونه‌ای از کلاس TelegramClient کتابخانه Telethon.
+self._is_connected: bool: یک فلگ داخلی برای نگهداری وضعیت اتصال و احراز هویت موفق.
+self._loop: asyncio.AbstractEventLoop | None: حلقه رویداد (event loop) asyncio که برای اجرای متدهای ناهمزمان استفاده می‌شود.
+5. متدهای اصلی و رفتار آن‌ها
+
+تمام متدهای عمومی که با API تلگرام تعامل دارند به صورت async تعریف شده‌اند و باید با await فراخوانی شوند.
+
+__init__(self, api_id, api_hash, phone_number, session_name='my_telegram_session', proxy_config=None):
+
+سازنده کلاس. پارامترهای لازم برای اتصال (API ID, API Hash, شماره تلفن) و پارامترهای اختیاری (نام جلسه، تنظیمات پروکسی) را دریافت می‌کند.
+api_id را به عدد صحیح تبدیل می‌کند و در صورت نامعتبر بودن، ValueError ایجاد می‌کند.
+یک نمونه از TelegramClient را با پارامترهای داده شده مقداردهی اولیه می‌کند.
+لاگ‌های اولیه مربوط به مقداردهی را ثبت می‌کند.
+در صورت بروز خطا در مقداردهی اولیه TelegramClient، یک TelegramManagerError ایجاد می‌کند.
+async def _ensure_loop(self):
+
+یک متد داخلی و کمکی برای اطمینان از وجود یک حلقه رویداد asyncio در حال اجرا. این متد بیشتر برای سازگاری با محیط‌هایی مانند qtinter که حلقه رویداد را مدیریت می‌کنند، مفید است.
+async def connect(self, phone_code_callback=None, password_callback=None):
+
+مسئول برقراری اتصال به سرورهای تلگرام و انجام فرآیند احراز هویت کاربر.
+ابتدا با _ensure_loop() از وجود حلقه رویداد اطمینان حاصل می‌کند.
+اگر کلاینت از قبل متصل نباشد، self.client.connect() را فراخوانی می‌کند.
+اگر کاربر هنوز احراز هویت نشده باشد (is_user_authorized):
+self.client.send_code_request() را برای ارسال کد تایید به شماره تلفن کاربر فراخوانی می‌کند.
+phone_code_callback: یک تابع (یا متد) callback ناهمزمان است که از خارج کلاس (معمولاً از UI) برای دریافت کد وارد شده توسط کاربر فراخوانی می‌شود. این callback باید کد را به صورت رشته برگرداند. اگر این callback ارائه نشود یا کد برنگرداند، AuthenticationError ایجاد می‌شود.
+با کد دریافت شده، self.client.sign_in() را فراخوانی می‌کند.
+password_callback: در صورت نیاز به رمز عبور تایید دومرحله‌ای (errors.SessionPasswordNeededError)، این تابع callback ناهمزمان برای دریافت رمز عبور از کاربر فراخوانی می‌شود. اگر ارائه نشود یا رمز برنگرداند، AuthenticationError ایجاد می‌شود.
+پس از دریافت رمز، مجدداً self.client.sign_in() با رمز عبور فراخوانی می‌شود.
+مدیریت خطاهای مختلف Telethon در طول فرآیند اتصال و احراز هویت (مانند PhoneCodeInvalidError, PhoneNumberUnoccupiedError, FloodWaitError, AuthKeyError, RpcCallFailError, OSError برای مشکلات شبکه/پروکسی) و تبدیل آن‌ها به خطاهای سفارشی (AuthenticationError, ProxyError, ConnectionError) انجام می‌شود.
+در صورت اتصال و احراز هویت موفق، _is_connected را True کرده، me_user_id را تنظیم می‌کند و True برمی‌گرداند.
+async def disconnect(self):
+
+اتصال کلاینت تلگرام را قطع می‌کند (self.client.disconnect()).
+_is_connected را False و me_user_id را None می‌کند.
+def is_connected(self) -> bool:
+
+وضعیت فعلی اتصال (_is_connected و همچنین وضعیت اتصال خود self.client) را برمی‌گرداند.
+async def get_me(self):
+
+اطلاعات کاربر لاگین شده (telethon_types.User) را با فراخوانی self.client.get_me() دریافت و برمی‌گرداند.
+در صورت عدم اتصال، ConnectionError ایجاد می‌کند.
+خطای AuthKeyError را مدیریت کرده و به AuthenticationError تبدیل می‌کند.
+self.me_user_id را با ID کاربر به‌روز می‌کند.
+async def get_me_id(self) -> int | None:
+
+شناسه کاربری (ID) کاربر لاگین شده را برمی‌گرداند. ابتدا self.me_user_id را بررسی می‌کند و در صورت وجود، آن را برمی‌گرداند. در غیر این صورت، get_me() را فراخوانی کرده و ID را از آن استخراج می‌کند.
+async def get_dialogs(self, limit=100):
+
+لیست دیالوگ‌ها (چت‌ها)ی کاربر را تا سقف limit دریافت می‌کند.
+از self.client.iter_dialogs() برای پیمایش دیالوگ‌ها استفاده می‌کند.
+برای هر دیالوگ، اطلاعاتی مانند ID، نام، نوع چت (user, group, channel, bot)، تعداد پیام‌های خوانده نشده، تاریخ آخرین پیام، نام کاربری (در صورت وجود)، خود شیء آخرین پیام، و اینکه آیا عکس پروفایل دارد (has_photo) را در یک دیکشنری استخراج کرده و لیستی از این دیکشنری‌ها را برمی‌گرداند.
+نوع چت بر اساس نوع شیء entity (User, Chat, Channel) تشخیص داده می‌شود.
+خطای AuthKeyError را مدیریت کرده و به AuthenticationError تبدیل می‌کند.
+async def download_profile_photo(self, entity_id, file_path: str, download_big: bool = False) -> str | None:
+
+عکس پروفایل یک entity (کاربر، گروه، کانال) با entity_id مشخص را دانلود کرده و در مسیر file_path ذخیره می‌کند.
+پارامتر download_big تعیین می‌کند که آیا عکس با کیفیت اصلی (True) یا تصویر بندانگشتی (False) دانلود شود.
+از self.client.download_profile_photo() استفاده می‌کند.
+مسیر فایل دانلود شده را در صورت موفقیت برمی‌گرداند، در غیر این صورت (مثلاً اگر entity عکس پروفایل نداشته باشد یا خطایی رخ دهد) None برمی‌گرداند.
+خطاهای ValueError (برای entity نامعتبر) و AuthKeyError را مدیریت می‌کند.
+async def get_chat_history(self, chat_id, limit=50, offset_id=0, min_id=0, max_id=0, add_offset=0, offset_date=None):
+
+تاریخچه پیام‌های یک چت با chat_id مشخص را دریافت می‌کند.
+از self.client.iter_messages() با پارامترهای مختلف (مانند limit, offset_id, min_id) برای فیلتر و صفحه‌بندی پیام‌ها استفاده می‌کند.
+لیستی از اشیاء پیام (telethon_types.Message) را برمی‌گرداند.
+خطاهای مربوط به chat_id نامعتبر (ValueError, ChatIdInvalidError) و AuthKeyError را مدیریت می‌کند.
+6. مدیریت خطا و لاگینگ
+
+کلاس TelegramManager از ماژول logging پایتون برای ثبت وقایع عملیاتی، اطلاعات دیباگ، هشدارها، و خطاها استفاده می‌کند. یک logger در سطح ماژول با نام __name__ تعریف شده است.
+تمام متدهای اصلی شامل بلوک‌های try-except برای مدیریت خطاهای رایج Telethon و تبدیل آن‌ها به خطاهای سفارشی یا خطاهای استاندارد پایتون (مانند ConnectionError) هستند. این کار به کدی که از TelegramManager استفاده می‌کند، اجازه می‌دهد تا خطاها را به شکل قابل پیش‌بینی‌تری مدیریت کند.
+اطلاعات مهم مانند API ID، شماره تلفن (بخشی از آن)، نام جلسه، و وضعیت پروکسی در هنگام مقداردهی اولیه لاگ می‌شوند.
+تلاش‌ها برای اتصال، وضعیت احراز هویت، ارسال کد، و دریافت اطلاعات نیز لاگ می‌شوند.
+7. استفاده از Asyncio
+
+تمام عملیات شبکه‌ای و تعامل با Telethon به صورت ناهمزمان (asynchronous) با استفاده از async و await انجام می‌شود. این کلاس انتظار دارد که در یک محیط با حلقه رویداد asyncio (مانند آنچه توسط qtinter برای برنامه‌های PyQt فراهم می‌شود یا یک حلقه رویداد جداگانه) اجرا شود.
+
+این سند مشخصات فنی، ساختار، عملکرد و جزئیات پیاده‌سازی کلاس TelegramManager را بر اساس فایل telegram_manager.py ارائه شده، تشریح می‌کند.

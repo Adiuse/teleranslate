@@ -1,0 +1,203 @@
+﻿قرارداد فنی برنامه اصلی (LocalTranslatorApp در main_app.py) - نسخه بازنویسی شده
+
+1. مقدمه و هدف
+
+کلاس `LocalTranslatorApp` که از `QMainWindow` ارث‌بری می‌کند، کلاس اصلی و پنجره اصلی برنامه "مترجم محلی تلگرام" است. این کلاس به عنوان نقطه مرکزی برای مدیریت تمام جنبه‌های برنامه مطابق با جریان فرآیندی جدید عمل می‌کند:
+
+* **راه‌اندازی و نمایش رابط کاربری (UI):** شامل ایجاد و چیدمان ویجت‌های اصلی.
+* **مدیریت ماژول‌های هسته‌ای:** ایجاد و نگهداری نمونه‌هایی از `ConfigManager`، `DatabaseManager`، `TelegramManager` (بدون اتصال اولیه)، و `TranslationHandler` (با ساختار چهار صف اولویت‌دار جدید).
+* **هماهنگ‌سازی رویدادها و داده‌ها:** مدیریت جریان داده بین UI، تلگرام (فقط پس از اتصال توسط کاربر)، دیتابیس محلی، و ماژول ترجمه جدید.
+* **پیاده‌سازی جریان فرآیندی جدید:**
+    * **بارگذاری اولیه:** نمایش لیست چت‌ها و پیام‌های اولیه فقط از دیتابیس محلی.
+    * **اتصال به تلگرام (با درخواست کاربر):** واکشی لیست چت‌ها از API، ذخیره در دیتابیس، و به‌روزرسانی UI.
+    * **مدیریت چت فعال:** نمایش پیام‌ها از دیتابیس، واکشی پیام‌های جدیدتر از API در صورت اتصال، و ارسال پیام‌های ورودی جدید به صف ترجمه مناسب.
+    * **اسکرول و بارگذاری تاریخچه:** بارگذاری پیام‌های قدیمی‌تر ابتدا از دیتابیس و سپس از API تلگرام در صورت نیاز.
+    * **ارسال پیام کاربر:** تعیین اولویت، آماده‌سازی متن با پیشوند، ارسال به `TranslationHandler`، و پس از دریافت ترجمه، حذف پیشوند و ارسال به API تلگرام.
+    * **ترجمه پیام‌های ورودی:** تفکیک اولویت برای چت فعال (اولویت بالا) و ترجمه دسته‌ای (اولویت پایین)، افزودن پیشوند، و ارسال به `TranslationHandler`. نمایش ترجمه خالص در UI.
+* **مدیریت وضعیت برنامه:** وضعیت اتصال به تلگرام، چت فعال، و وضعیت صف ترجمه.
+* **ارائه عملکردهای اصلی به کاربر:** انتخاب چت، ارسال پیام، درخواست‌های مختلف ترجمه دسته‌ای، تنظیمات، و اتصال/قطع اتصال به تلگرام.
+
+2. وابستگی‌ها
+
+* **ماژول‌های استاندارد پایتون:** `sys`, `os`, `asyncio`, `uuid`, `datetime`, `pathlib`, `traceback`. (`mimetypes` برای استفاده‌های آتی).
+* **کتابخانه `qtinter`:** برای یکپارچه‌سازی `asyncio` با `Qt`.
+* **کتابخانه `Telethon`:** `events`, `types as telethon_types`.
+* **کتابخانه `PyQt6`:** ماژول‌های استاندارد UI.
+* **ماژول‌های داخلی پروژه:**
+    * `constants`: شامل ثابت‌های جدید مانند پیشوندهای ترجمه و آستانه خطوط پیام خروجی.
+    * `utils.log_to_console_and_file`.
+    * `config_manager.ConfigManager`: با متدهای getter جدید برای تنظیمات مسیر ترجمه.
+    * `database_manager.DatabaseManager`.
+    * `translation.translation_handler.TranslationHandler`: نسخه بازنویسی شده با چهار صف اولویت‌دار و متد `add_item_to_queue`.
+    * `telegram_manager.TelegramManager`.
+    * **مولفه‌های UI داخلی:** `TopBarWidget`, `MessageAreaWidget` (با متد `update_message_translation_in_ui`), `InputAreaWidget`, `LogDisplayWidget`, `SettingsDialog`, `ChatSidebarWidget`, `EmojiPickerDialog`.
+
+3. خصوصیات (Attributes) اصلی کلاس LocalTranslatorApp
+
+* **مدیران ماژول‌ها:** `config_manager`, `telegram_manager`, `db_manager`, `translation_handler`.
+* **مسیرهای کش:** `media_cache_dir`, `profile_photos_cache_dir`.
+* **وضعیت چت فعلی:** `current_selected_chat_id`, `current_selected_chat_title`.
+* **مولفه‌های UI:** (مشابه قبل).
+* **مرجع event handler تلگرام:** `_current_telethon_handler_ref`.
+* **فلگ وضعیت ترجمه دسته‌ای:** `_bulk_translation_in_progress: bool` (برای پیگیری اینکه آیا یک عملیات ترجمه دسته‌ای اولویت پایین در حال انجام است یا خیر).
+
+4. سیگنال‌های (Signals) اصلی کلاس LocalTranslatorApp (عمدتاً بدون تغییر در تعریف)
+
+* `log_message_to_widget_signal = pyqtSignal(str)`
+* `telegram_connection_status_signal = pyqtSignal(str)`
+* `telegram_user_info_signal = pyqtSignal(bool, str)`
+* `new_telegram_message_signal = pyqtSignal(dict)`: برای پیام‌های جدید از تلگرام (چه زنده و چه از واکشی تاریخچه).
+* `update_sidebar_signal = pyqtSignal()`
+    * سیگنال `update_specific_message_signal` حذف شده یا کاربرد آن تغییر کرده، زیرا به‌روزرسانی ترجمه‌ها اکنون از طریق `_handle_translation_completed_new_logic` و متد `update_message_translation_in_ui` در `MessageAreaWidget` انجام می‌شود.
+
+5. متدهای اصلی و رفتار آن‌ها (با تمرکز بر تغییرات و جریان جدید)
+
+**الف) متدهای مقداردهی اولیه و راه‌اندازی:**
+
+* **`__init__(self)`**:
+    * مقداردهی اولیه `ConfigManager`, `DatabaseManager`, `TranslationHandler` (جدید)، و `TelegramManager` (بدون اتصال خودکار).
+    * ایجاد پوشه‌های کش.
+    * مقداردهی اولیه UI و برقراری اتصالات سیگنال-اسلات (شامل اتصالات جدید برای `TranslationHandler`).
+    * **بارگذاری اولیه چت‌ها:** فقط از `self.db_manager` با فراخوانی `_load_and_populate_sidebar()`.
+    * **عدم اتصال خودکار به تلگرام:** وضعیت اولیه UI نشان‌دهنده عدم اتصال است، مگر اینکه جلسه معتبری از قبل وجود داشته باشد (اما اتصال برقرار نمی‌شود).
+    * مقداردهی اولیه `self._bulk_translation_in_progress = False`.
+
+* **`_initialize_telegram_manager(self)`**: بدون تغییر عمده در منطق ایجاد نمونه، اما تأکید بر عدم اتصال خودکار.
+* **`_init_ui_components(self)`**: بدون تغییر عمده.
+* **`_setup_main_window_layout(self)`**: بدون تغییر عمده.
+* **`_setup_connections(self)`**:
+    * اتصال سیگنال `translation_completed` از `TranslationHandler` به اسلات جدید `_handle_translation_completed_new_logic`.
+    * اتصال سیگنال `translation_failed` از `TranslationHandler` به `_handle_translation_failed` (بازبینی شده).
+    * اتصال سیگنال `translation_queue_status_signal` از `TranslationHandler` به `_handle_translation_queue_status` (بازبینی شده برای مدیریت دکمه‌های ترجمه دسته‌ای).
+
+**ب) متدهای مربوط به لاگینگ (`_log`):** بدون تغییر عمده.
+
+**ج) متدهای مربوط به مدیریت تلگرام:**
+
+* **`_handle_connect_disconnect_telegram(self)` (و متدهای async مرتبط `_connect_to_telegram_async`, `_disconnect_from_telegram_async`)**:
+    * **`_connect_to_telegram_async`**:
+        * پس از اتصال موفق، متد جدید `_fetch_and_populate_dialogs_from_api()` را برای واکشی چت‌ها از API و ذخیره/به‌روزرسانی در دیتابیس فراخوانی می‌کند.
+        * سپس `self.update_sidebar_signal.emit()` را برای به‌روزرسانی سایدبار از دیتابیس ارسال می‌کند.
+        * سپس متد جدید `_refresh_active_chat_after_reconnect()` را برای واکشی پیام‌های جدیدتر چت فعال (در صورت وجود) فراخوانی می‌کند.
+        * `_register_telegram_event_handlers()` را فراخوانی می‌کند.
+    * **`_disconnect_from_telegram_async`**: UI را به حالت قطع اتصال برمی‌گرداند و کنترل‌های مربوطه را غیرفعال می‌کند.
+
+* **`_fetch_and_populate_dialogs_from_api(self)` (متد جدید)**:
+    * فقط از API تلگرام لیست چت‌ها را واکشی می‌کند.
+    * اطلاعات هر چت (شامل عکس پروفایل در صورت امکان) را در دیتابیس با `self.db_manager.upsert_chat_info` ذخیره یا به‌روزرسانی می‌کند.
+
+* **`_refresh_active_chat_after_reconnect(self)` (متد جدید)**:
+    * اگر چتی فعال باشد، پس از اتصال مجدد به تلگرام، پیام‌های جدیدتر از آخرین پیام موجود در دیتابیس را برای آن چت از API واکشی می‌کند (با استفاده از `_fetch_chat_history_async`).
+
+* **`_load_and_populate_sidebar_slot(self)` / `_load_and_populate_sidebar(self)`**: بدون تغییر عمده، همچنان از دیتابیس می‌خواند.
+
+* **`_get_media_file_path(self, ...)`**: بدون تغییر عمده.
+* **`_download_and_prepare_media(self, ...)` (async)**: بدون تغییر عمده در عملکرد اصلی دانلود، اما `msg_payload` که دریافت می‌کند، دیگر شیء کامل `telethon_message_object` را پس از پردازش در خود نگه نمی‌دارد (در `_process_telethon_new_message` حذف می‌شود).
+
+* **`_process_telethon_new_message_wrapper(self, msg_payload: dict)` (slot) / `_process_telethon_new_message(self, msg_payload: dict)` (async) (بازنویسی شده - بخش 3.3)**:
+    * مسئول پردازش پیام‌های دریافتی از تلگرام (چه زنده و چه از واکشی تاریخچه).
+    * `telethon_message_object` را از `msg_payload` پس از استفاده برای دانلود مدیا، `pop` می‌کند.
+    * پیام را (پس از دانلود احتمالی مدیا) **بدون ترجمه اولیه** در دیتابیس (`self.db_manager.upsert_message_data`) ذخیره می‌کند (فیلد `translated_message` باید `None` باشد).
+    * اطلاعات چت مربوطه را در دیتابیس و سایدبار به‌روز می‌کند.
+    * اگر پیام متعلق به چت فعال باشد، آن را در `MessageAreaWidget` نمایش می‌دهد (با توجه به فلگ `_add_to_top_ui` در `msg_payload`).
+    * **ارسال به صف ترجمه (منطق جدید):**
+        * اگر پیام متعلق به چت فعال باشد، متنی باشد، ترجمه نشده باشد، و ورودی باشد:
+            * متن پیام (`message_text`) را برای `TranslationHandler` آماده می‌کند: پیشوند `constants.TRANSLATOR_INCOMING_PREFIX` را به آن اضافه می‌کند.
+            * یک دیکشنری `message_data_for_translator` با ساختار مورد انتظار `TranslationHandler.add_item_to_queue` (شامل `message_text_for_translator` پیشونددار و `raw_original_text_with_all_emojis`) می‌سازد.
+            * با استفاده از `self.translation_handler.add_item_to_queue(gumid, message_data_for_translator, TranslationHandler.PATH_KEY_INCOMING_HIGH)` پیام را به صف ورودی با اولویت بالا ارسال می‌کند.
+            * UI را برای نمایش وضعیت "[در حال ارسال برای ترجمه...]" با `self.message_area_widget.update_message_translation_in_ui` به‌روز می‌کند.
+
+* **`_register_telegram_event_handlers(self)`**: بدون تغییر عمده در منطق ثبت، اما handler داخلی (`_telethon_new_message_handler_local`) باید `msg_payload` را مطابق با نیازهای `_process_telethon_new_message` جدید بسازد.
+
+* **`_fetch_chat_history_async(self, ...)` (بازنویسی شده - بخش 3.2)**:
+    * پیام‌ها را از API تلگرام واکشی می‌کند.
+    * برای هر پیام، یک `msg_payload` استاندارد ساخته و `self.new_telegram_message_signal.emit(msg_payload)` را ارسال می‌کند. این payload شامل `telethon_message_object` برای دانلود مدیا و فلگ‌های `_add_to_top_ui` و `_processed_for_history` است. **ترجمه در این مرحله انجام نمی‌شود.**
+    * در صورت رسیدن به انتهای تاریخچه، `MessageAreaWidget.set_reached_history_end(True)` را تنظیم می‌کند.
+
+* **`_extract_chat_info_from_telethon_message(self, ...)` (متد کمکی جدید - بخش 3.2)**: اطلاعات چت را از شیء پیام تله‌تون استخراج می‌کند.
+* **`_extract_sender_name_from_telethon_message(self, ...)` (متد کمکی جدید - بخش 3.2)**: نام فرستنده را از شیء پیام تله‌تون استخراج می‌کند.
+
+**د) متدهای مربوط به مدیریت UI و چت:**
+
+* **`_handle_chat_selected_from_sidebar(self, selected_chat_id: str, selected_chat_title: str)` (async slot) (بازنویسی شده - بخش 3.1)**:
+    * `MessageAreaWidget` را پاک می‌کند.
+    * پیام‌های موجود برای چت انتخاب شده را **فقط از دیتابیس محلی** بارگذاری و نمایش می‌دهد.
+    * `MessageAreaWidget.set_initial_load_done()` را فراخوانی می‌کند.
+    * اگر تلگرام متصل باشد، با استفاده از `_fetch_chat_history_async` (با `min_id` مناسب) پیام‌های جدیدتر از آخرین پیام موجود در دیتابیس را برای این چت از API واکشی می‌کند. (این پیام‌ها از طریق `new_telegram_message_signal` و `_process_telethon_new_message` پردازش و به UI اضافه و برای ترجمه ارسال می‌شوند).
+
+* **`_handle_scrolled_to_top(self)` (async slot) (بازنویسی شده - بخش 3.2)**:
+    * اگر به انتهای تاریخچه نرسیده‌ایم و در حال بارگذاری نیستیم:
+        * `offset_id` را از قدیمی‌ترین پیام نمایش داده شده در `MessageAreaWidget` (با `get_oldest_message_data`) به دست می‌آورد.
+        * اگر تلگرام متصل باشد، `_fetch_chat_history_async` را با `add_to_top=True` و `offset_id` مناسب برای واکشی پیام‌های قدیمی‌تر از API فراخوانی می‌کند. (این پیام‌ها نیز از طریق `new_telegram_message_signal` و `_process_telethon_new_message` پردازش می‌شوند).
+        * در صورت عدم اتصال تلگرام یا رسیدن به انتهای تاریخچه، وضعیت مناسب را تنظیم می‌کند.
+
+* `_load_and_display_messages_for_chat`: **حذف شده است.**
+
+* سایر متدهای UI مانند `scroll_to_bottom`, `clear_all_messages`, `show_emoji_picker` عمدتاً بدون تغییر باقی می‌مانند.
+
+**ه) متدهای مربوط به مدیریت ترجمه:**
+
+* **`_prepare_and_send_to_translation_queue(self, message_data_main_app: dict, original_text_for_user: str, direction_key: str)` (متد جدید/بازنویسی شده - بخش 3.4)**:
+    * متد مرکزی برای آماده‌سازی و ارسال پیام به `TranslationHandler`.
+    * بر اساس `direction_key` (مثلاً "USER_OUTGOING", "INCOMING_LIVE_ACTIVE_CHAT", "INCOMING_BULK_TRANSLATE") و برای پیام‌های خروجی، طول `original_text_for_user` (نسبت به `constants.OUTGOING_MESSAGE_HIGH_PRIORITY_MAX_LINES`):
+        * `priority_path_key` مناسب برای `TranslationHandler` را تعیین می‌کند (`PATH_KEY_...`).
+        * پیشوند مناسب (`TRANSLATOR_OUTGOING_PREFIX` یا `TRANSLATOR_INCOMING_PREFIX`) را به `original_text_for_user` اضافه کرده و `message_text_for_translator` را می‌سازد.
+        * دیکشنری `data_for_th_queue` با فرمت مورد انتظار `TranslationHandler.add_item_to_queue` (شامل `message_text_for_translator` پیشونددار، و `raw_original_text_with_all_emojis` که همان `original_text_for_user` است، و همچنین `original_message_payload`) را می‌سازد.
+        * `translation_handler.add_item_to_queue()` را فراخوانی می‌کند.
+    * در صورت عدم نیاز به ترجمه برای پیام خروجی کاربر (مثلاً زبان مقصد "none")، مستقیماً `_handle_translation_completed_new_logic` را با داده‌های مناسب شبیه‌سازی می‌کند.
+    * قبل از ارسال به صف، UI را با وضعیت موقت (مانند "[در حال ارسال برای ترجمه...]") با `message_area_widget.update_message_translation_in_ui` به‌روز می‌کند.
+
+* **`_handle_send_user_message_from_pyqt(self, user_text: str)` (slot) (بازنویسی شده - بخش 3.5)**:
+    * یک `local_gumid` ایجاد می‌کند.
+    * داده‌های پیام اولیه را (با `direction="outgoing_from_pyqt"`) آماده، در دیتابیس ذخیره و در `MessageAreaWidget` نمایش می‌دهد (بدون ترجمه).
+    * متد `_prepare_and_send_to_translation_queue` را با `direction_key="USER_OUTGOING"` فراخوانی می‌کند.
+    * **ارسال واقعی به تلگرام دیگر از اینجا انجام نمی‌شود.**
+
+* **`_handle_translation_completed_new_logic(self, completed_msg_data_from_th: dict)` (slot) (متد جدید - بخش 3.6)**:
+    * به سیگنال `translation_completed` از `TranslationHandler` متصل می‌شود.
+    * `completed_msg_data_from_th` شامل `gumid`, `original_message` (متن اصلی خام کاربر/پیام، بدون پیشوند)، و `translated_message` (متن ترجمه شده که هنوز پیشوند و ایموجی‌های اطراف را دارد) و همچنین `original_message_payload` است.
+    * **برای پیام ورودی:**
+        * پیشوند `constants.TRANSLATOR_INCOMING_PREFIX` را از `translated_message` (که از TH آمده) حذف می‌کند تا ترجمه خالص برای نمایش به دست آید.
+        * ترجمه خالص را در دیتابیس برای `gumid` به‌روزرسانی می‌کند.
+        * اگر پیام متعلق به چت فعال است، `self.message_area_widget.update_message_translation_in_ui(gumid, translated_text_pure)` را فراخوانی می‌کند.
+    * **برای پیام خروجی کاربر:**
+        * پیشوند `constants.TRANSLATOR_OUTGOING_PREFIX` را از `translated_message` (که از TH آمده) حذف می‌کند تا ترجمه خالص (که باید ایموجی‌های کاربر را داشته باشد) برای ارسال به تلگرام به دست آید.
+        * ترجمه نهایی را در دیتابیس برای `gumid` به‌روزرسانی می‌کند.
+        * با استفاده از `_send_message_via_telethon`، پیام نهایی را به تلگرام ارسال می‌کند. (توجه: `_send_message_via_telethon` خود `gumid` را پس از ارسال موفق به‌روز می‌کند).
+
+* **`_handle_translation_failed(self, gumid: str, error_message: str)` (slot) (بازنویسی شده - بخش 3.7)**:
+    * خطا را لاگ می‌کند.
+    * متن خطا را در دیتابیس برای فیلد `translated_message` پیام مربوطه ذخیره می‌کند.
+    * اگر پیام متعلق به چت فعال باشد، `self.message_area_widget.update_message_translation_in_ui(gumid, f"[خطا در ترجمه: {error_message}]")` را فراخوانی می‌کند.
+
+* **`_handle_translation_queue_status(self, is_completely_idle: bool, total_pending_count: int)` (slot) (بازنویسی شده - بخش 3.8)**:
+    * وضعیت کلی صف ترجمه را در نوار وضعیت نمایش می‌دهد.
+    * بر اساس وضعیت صف و فلگ `_bulk_translation_in_progress`، وضعیت فعال/غیرفعال بودن دکمه‌های ترجمه دسته‌ای در `TopBarWidget` را تنظیم می‌کند.
+
+* **متدهای ترجمه دسته‌ای (`_handle_translate_..._requested`) (بازنویسی شده - بخش 3.9)**:
+    * از متد کمکی `_can_start_bulk_translation_job` برای بررسی پیش‌نیازها استفاده می‌کنند.
+    * پیام‌های متنی ترجمه نشده مناسب را از دیتابیس انتخاب می‌کنند.
+    * از متد کمکی `_send_bulk_messages_to_translation_queue` برای ارسال آنها به صف ترجمه استفاده می‌کنند.
+    * **`_send_bulk_messages_to_translation_queue(self, ...)` (متد کمکی جدید):**
+        * فلگ `_bulk_translation_in_progress` را `True` می‌کند.
+        * برای هر پیام، `_prepare_and_send_to_translation_queue` را با `direction_key="INCOMING_BULK_TRANSLATE"` فراخوانی می‌کند (که منجر به ارسال به صف `INCOMING_LOW` در `TranslationHandler` می‌شود).
+        * وضعیت UI (نوار وضعیت و نمایش موقت در پیام‌ها) را به‌روز می‌کند.
+    * **`_can_start_bulk_translation_job(self, ...)` (متد کمکی جدید):** پیش‌نیازهای شروع عملیات دسته‌ای را چک می‌کند.
+    * **`_set_bulk_translation_in_progress(self, ...)` (متد کمکی جدید):** فلگ و UI را مدیریت می‌کند.
+
+**و) متدهای مربوط به تنظیمات و رویدادهای پنجره:**
+
+* **`_open_settings_dialog(self)`**: بدون تغییر عمده.
+* **`_handle_settings_saved(self)` (slot)**: بدون تغییر عمده در منطق اصلی، اما باید اطمینان حاصل شود که `_initialize_telegram_manager` به درستی نمونه جدید را می‌سازد.
+* **`_handle_clear_current_chat_translations(self)` (slot)**: بدون تغییر عمده.
+* **`closeEvent(self, event)` (بازنویسی شده - بخش 3.10)**:
+    * فراخوانی `self.translation_handler.stop_all_translations()` برای توقف تمام صف‌ها و نخ‌های ترجمه در `TranslationHandler` جدید.
+    * سایر منطق پاکسازی (قطع اتصال تلگرام، بستن دیتابیس) مشابه قبل.
+
+* **`main()` (خارج از کلاس):** بدون تغییر عمده.
+
+6. ورودی‌ها و خروجی‌های اصلی برنامه (بدون تغییر عمده در تعریف کلی، اما جزئیات تغییر کرده‌اند)
+
+7. مدیریت وضعیت و خطا (به‌روز شده برای انعکاس جریان جدید)
+
+این ساختار کلی مستندات به‌روز شده خواهد بود. جزئیات هر متد باید به دقت با کد جدید مطابقت داده شود.

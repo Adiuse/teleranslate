@@ -1,0 +1,12 @@
+{
+  "name": "nodejs-gemini-translator",
+  "version": "1.0.0",
+  "description": "Node.js script using Puppeteer to interact with Gemini for translations. Called by PyQt app.",
+  "main": "gemini_translator.js",
+  "author": "Your Name/Company",
+  "license": "UNLICENSED",
+  "private": true,
+  "dependencies": {
+    "puppeteer-core": "^24.15.0"
+  }
+}

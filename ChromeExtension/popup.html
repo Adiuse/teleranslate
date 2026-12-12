@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>وضعیت مترجم تلگرام</title>
+  <meta charset="UTF-8">
+  <style>
+    body { width: 280px; font-family: Tahoma, Arial, sans-serif; padding: 10px; font-size: 13px; direction: rtl; text-align: center;}
+    h3 { margin-top: 0;}
+    p { margin: 8px 0; }
+    strong { font-weight: bold; }
+    #wsStatus, #activeChatDisplay { 
+        padding: 8px; border: 1px solid #ddd; border-radius: 4px; 
+        margin-bottom: 10px; word-wrap: break-word; 
+    }
+    .success { color: green; background-color: #e6ffed; border-color: #b8e7c8 !important;}
+    .error { color: red; background-color: #ffe6e6; border-color: #f5c6cb !important;}
+    .info { color: #333; background-color: #f0f0f0; border-color: #ddd !important;}
+  </style>
+</head>
+<body>
+  <h3>مترجم محلی تلگرام</h3>
+  
+  <p><strong>وضعیت اتصال به برنامه PyQt:</strong></p>
+  <div id="wsStatus" class="info">در حال بررسی...</div>
+
+  <hr style="margin: 15px 0;">
+
+  <p><strong>چت فعال شناسایی شده در تلگرام:</strong></p>
+  <div id="activeChatDisplay" class="info">هیچ چتی شناسایی نشده یا برنامه PyQt متصل نیست.</div>
+  
+  <script src="popup.js"></script>
+</body>
+</html>

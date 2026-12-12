@@ -1,0 +1,112 @@
+﻿قرارداد فنی ویجت ناحیه پیام (MessageAreaWidget)
+فایل: message_area_widget.py
+
+1. مقدمه و هدف
+
+کلاس MessageAreaWidget یک مولفه رابط کاربری (UI) در برنامه PyQtApp است که وظیفه اصلی آن نمایش لیستی از پیام‌ها در یک ناحیه قابل اسکرول می‌باشد.
+این ویجت از ویجت سفارشی MessageBubbleWidget برای نمایش هر پیام به صورت مجزا استفاده می‌کند.
+قابلیت بارگذاری پیام‌های قدیمی‌تر (lazy loading) و به‌روزرسانی پویای بخش ترجمه پیام‌های نمایش داده شده را فراهم می‌کند.
+
+2. وابستگی‌ها
+
+کتابخانه PyQt6: QWidget, QVBoxLayout, QScrollArea, QSpacerItem, QSizePolicy, Qt, QTimer, pyqtSignal, QHBoxLayout.
+ماژول داخلی پروژه:
+.message_bubble_widget.MessageBubbleWidget: ویجت سفارشی برای نمایش هر پیام.
+
+3. خصوصیات (Attributes) اصلی کلاس
+
+displayed_message_widgets: dict[str, QWidget]: دیکشنری برای نگهداری ویجت‌های کانتینر هر پیام نمایش داده شده (کلید: gumid).
+scroll_area: QScrollArea: ویجت اصلی قابل اسکرول.
+scroll_area_content_widget: QWidget: محتوای داخلی scroll_area.
+messages_layout: QVBoxLayout: چیدمان عمودی حباب‌های پیام.
+_top_spacer: QSpacerItem: اسپیسر در بالای لیست پیام‌ها.
+_initial_load_done: bool: فلگ بارگذاری اولیه.
+_currently_loading_more: bool: فلگ در حال بارگذاری بودن پیام‌های بیشتر.
+_reached_history_end: bool: فلگ رسیدن به انتهای تاریخچه پیام‌ها.
+
+4. سیگنال‌های (Signals) اصلی کلاس
+
+scrolled_to_top_requested_signal = pyqtSignal(): برای درخواست بارگذاری پیام‌های قدیمی‌تر.
+
+5. متدهای اصلی و رفتار آن‌ها
+
+__init__(self, parent=None):
+سازنده کلاس. `_init_ui()` را فراخوانی و فلگ‌های وضعیت را مقداردهی اولیه می‌کند.
+
+_init_ui(self):
+رابط کاربری شامل `QScrollArea` و چیدمان داخلی آن را ایجاد و پیکربندی می‌کند.
+
+_handle_scroll_value_changed(self, value: int):
+با تغییر مقدار اسکرول، در صورت رسیدن به نزدیکی بالا و برقرار بودن شرایط، سیگنال `scrolled_to_top_requested_signal` را ارسال می‌کند.
+
+set_loading_more_status(self, is_loading: bool):
+فلگ `_currently_loading_more` را تنظیم می‌کند.
+
+set_reached_history_end(self, reached: bool):
+فلگ `_reached_history_end` را تنظیم و در صورت `True` بودن، `_currently_loading_more` را `False` می‌کند.
+
+add_or_update_message(self, message_data: dict, on_load: bool = False, add_to_top: bool = False):
+یک پیام جدید را اضافه یا پیام موجود را با استفاده از `message_data` به‌روز می‌کند.
+اگر پیام موجود باشد، متد `update_content` از `MessageBubbleWidget` مربوطه فراخوانی می‌شود.
+اگر پیام جدید باشد، `_create_and_add_new_message_widget` فراخوانی می‌شود.
+در صورت نیاز، اسکرول خودکار به پایین انجام می‌شود.
+
+_create_and_add_new_message_widget(self, message_data: dict, bubble_parent_width: int, add_to_top: bool):
+یک `MessageBubbleWidget` جدید ایجاد و به همراه کانتینر ردیف آن به `messages_layout` اضافه می‌کند (به ابتدا یا انتها، بسته به `add_to_top`).
+در صورت افزودن به بالا، موقعیت اسکرول را برای جلوگیری از پرش دید کاربر تنظیم می‌کند.
+
+remove_message_by_gumid(self, gumid: str) -> bool:
+ویجت پیام با `gumid` مشخص شده را حذف می‌کند.
+
+_log_error_simple(self, message: str): (برای لاگ‌گیری داخلی، بهتر است از سیستم لاگ مرکزی استفاده شود)
+پیام خطا را چاپ می‌کند.
+
+scroll_to_bottom(self):
+به انتهای لیست پیام‌ها اسکرول می‌کند.
+
+_scroll_to_bottom_if_near_bottom(self):
+اگر کاربر نزدیک به انتهای لیست باشد، به طور خودکار به پایین اسکرول می‌کند.
+
+clear_all_messages(self):
+تمام پیام‌های نمایش داده شده را پاک و فلگ‌های وضعیت را ریست می‌کند.
+
+get_current_viewport_width(self) -> int:
+عرض قابل مشاهده (viewport) ناحیه اسکرول را برمی‌گرداند.
+
+set_initial_load_done(self):
+فلگ `_initial_load_done` را `True` کرده و به پایین اسکرول می‌کند.
+
+get_oldest_message_data(self) -> dict | None:
+داده‌های مربوط به قدیمی‌ترین پیام نمایش داده شده در UI را برمی‌گرداند.
+
+update_message_translation_in_ui(self, gumid: str, translated_text: str):
+**متد جدید** برای به‌روزرسانی نمایش متن ترجمه شده یک پیام خاص در UI.
+ورودی‌ها:
+  `gumid`: شناسه پیام (str).
+  `translated_text`: متن ترجمه شده نهایی (str) که توسط `LocalTranslatorApp` (پس از حذف پیشوندهای احتمالی از نتیجه `TranslationHandler`) ارائه می‌شود.
+رفتار:
+  - بررسی می‌کند آیا `gumid` در دیکشنری `self.displayed_message_widgets` وجود دارد.
+  - اگر وجود داشت:
+    - ویجت کانتینر پیام مربوطه را بازیابی می‌کند.
+    - نمونه `MessageBubbleWidget` را از داخل کانتینر پیدا می‌کند.
+    - اگر `MessageBubbleWidget` پیدا شد، متد `update_translation_display(translated_text)` آن را فراخوانی می‌کند تا فقط بخش ترجمه در حباب پیام به‌روز شود.
+    - در صورت عدم یافتن `MessageBubbleWidget` یا بروز مشکل، یک لاگ خطا ثبت می‌کند.
+  - اگر `gumid` یافت نشد، یک لاگ خطا یا هشدار ثبت می‌کند (نشان‌دهنده اینکه پیام مورد نظر دیگر در UI نمایش داده نمی‌شود یا مشکلی در همگام‌سازی وجود دارد).
+
+6. ورودی‌ها و خروجی‌های اصلی
+
+ورودی‌های اصلی:
+`message_data`: dict (از طریق `add_or_update_message`).
+`gumid` و `translated_text` (از طریق متد جدید `update_message_translation_in_ui`).
+خروجی‌های اصلی (از طریق سیگنال):
+`scrolled_to_top_requested_signal`.
+
+7. مدیریت وضعیت و خطا
+
+مشابه قبل، با مدیریت فلگ‌های وضعیت داخلی برای کنترل اسکرول و بارگذاری.
+متد جدید `update_message_translation_in_ui` شامل بررسی وجود ویجت پیام قبل از تلاش برای به‌روزرسانی است.
+
+8. نکات پیاده‌سازی و طراحی
+
+**به‌روزرسانی پویای ترجمه در سطح ناحیه پیام**: با افزودن متد `update_message_translation_in_ui`، اکنون `MessageAreaWidget` می‌تواند به طور مستقیم دستور به‌روزرسانی بخش ترجمه یک `MessageBubbleWidget` خاص را صادر کند. این امر هماهنگی بین `LocalTranslatorApp` (که نتیجه نهایی ترجمه را دریافت می‌کند) و نمایش UI را تسهیل می‌بخشد.
+سایر نکات مانند استفاده از `MessageBubbleWidget`، مدیریت حافظه، اسکرول هوشمند و بارگذاری تدریجی همچنان معتبر هستند.

@@ -1,0 +1,98 @@
+قرارداد فنی ورکر ترجمه (TranslationWorker)
+فایل: translation_worker.py
+
+1. مقدمه و هدف
+
+کلاس TranslationWorker به عنوان یک کارگر (worker) عمل می‌کند که برای اجرا در یک نخ QThread مجزا طراحی شده است. مسئولیت اصلی این کلاس، اجرای یک اسکریپت خارجی (در اینجا یک اسکریپت Node.js که از Puppeteer برای تعامل با سرویس ترجمه Gemini استفاده می‌کند) برای انجام عملیات ترجمه یک پیام مشخص است. این کلاس فرآیند آماده‌سازی ورودی برای اسکریپت، اجرای اسکریپت، خواندن خروجی، و ارسال نتایج (موفقیت یا شکست) از طریق سیگنال‌ها را کپسوله می‌کند.
+
+2. وابستگی‌ها
+
+ماژول‌های استاندارد پایتون: os, sys, json (برای خواندن و نوشتن فایل‌های JSON ورودی/خروجی اسکریپت)، subprocess (برای اجرای پروسه Node.js)، time (برای ایجاد نام فایل‌های موقت منحصر به فرد)، datetime.
+کتابخانه PyQt6: QObject (به عنوان کلاس پایه)، pyqtSignal (برای تعریف سیگنال‌ها)، pyqtSlot (برای تعریف اسلات‌ها). (توجه: QThread فقط برای type hint استفاده شده و خود TranslationWorker از QObject ارث‌بری می‌کند).
+ماژول داخلی پروژه:
+..constants: برای دسترسی به ثابت‌هایی مانند TEMP_PUPPETEER_INPUT_PREFIX.
+3. خصوصیات (Attributes) اصلی کلاس
+
+puppeteer_script_path: str: مسیر کامل فایل اسکریپت Node.js/Puppeteer که باید اجرا شود.
+input_data_for_puppeteer: dict: دیکشنری حاوی داده‌های ورودی برای اسکریپت ترجمه (معمولاً شامل متن پیام برای ترجمه، gumid، و احتمالاً زبان مبدا/مقصد).
+gemini_url: str: آدرس URL سرویس ترجمه Gemini که به اسکریپت Puppeteer پاس داده می‌شود.
+gumid: str: شناسه منحصر به فرد پیامی که در حال ترجمه است.
+base_data_dir: str: مسیر پوشه پایه داده‌ها، برای ایجاد فایل‌های موقت ورودی و خروجی.
+temp_input_file_for_puppeteer: str: مسیر کامل فایل JSON موقتی که داده‌های ورودی (input_data_for_puppeteer) در آن نوشته شده و به عنوان آرگومان به اسکریپت Puppeteer داده می‌شود. نام این فایل شامل gumid و یک timestamp برای منحصر به فرد بودن است.
+_is_stopping: bool: یک فلگ داخلی که نشان می‌دهد آیا درخواست توقف برای این ورکر صادر شده است یا خیر.
+_process: subprocess.Popen | None: رفرنسی به شیء پروسه subprocess.Popen که اسکریپت Node.js را اجرا می‌کند. برای امکان توقف پروسه استفاده می‌شود.
+4. سیگنال‌های (Signals) اصلی کلاس
+
+translation_started = pyqtSignal(str): هنگامی که فرآیند ترجمه برای یک gumid مشخص آغاز می‌شود، این سیگنال با gumid ارسال می‌گردد.
+translation_success = pyqtSignal(str, str, str): در صورت موفقیت‌آمیز بودن ترجمه، این سیگنال با پارامترهای زیر ارسال می‌شود:
+gumid: شناسه پیام.
+original_text_sent_to_worker: متن اصلی (پردازش شده و بدون ایموجی‌های ابتدا/انتها) که به اسکریپت برای ترجمه ارسال شده بود.
+translated_text_from_worker: متن ترجمه شده دریافت شده از اسکریپت.
+translation_error = pyqtSignal(str, str): در صورت بروز خطا در هر مرحله از فرآیند ترجمه، این سیگنال با پارامترهای زیر ارسال می‌شود:
+gumid: شناسه پیام.
+error_message: رشته حاوی پیام خطا.
+puppeteer_log = pyqtSignal(str): برای ارسال پیام‌های لاگ مربوط به اجرای اسکریپت Puppeteer (مانند stdout و stderr پروسه، یا مراحل داخلی ورکر).
+5. متدهای اصلی و رفتار آن‌ها
+
+__init__(self, puppeteer_script_path: str, input_data_for_puppeteer: dict, gemini_url: str, gumid: str, base_data_dir: str, parent: QObject | None = None):
+
+سازنده کلاس. تمام پارامترهای لازم برای انجام ترجمه را دریافت و در خصوصیات نمونه ذخیره می‌کند.
+مسیر فایل ورودی موقت (temp_input_file_for_puppeteer) را بر اساس base_data_dir, gumid و timestamp ایجاد می‌کند.
+فلگ _is_stopping و _process را مقداردهی اولیه می‌کند.
+stop_translation_process(self) (اسلات):
+
+این متد برای درخواست توقف فرآیند ترجمه (که ممکن است در حال اجرا باشد) از خارج کلاس (معمولاً از TranslationHandler) فراخوانی می‌شود.
+فلگ _is_stopping را True می‌کند.
+اگر پروسه subprocess (self._process) در حال اجرا باشد، سعی می‌کند آن را با self._process.terminate() متوقف کند.
+run_translation(self) (اسلات):
+
+این متد نقطه ورود اصلی برای شروع عملیات ترجمه توسط ورکر است و معمولاً هنگامی که نخ QThread مربوطه start() می‌شود، فراخوانی می‌گردد.
+بررسی اولیه برای توقف: اگر _is_stopping از قبل True باشد، عملیات شروع نشده و با ارسال سیگنال translation_error خارج می‌شود.
+سیگنال translation_started را با gumid ارسال می‌کند.
+ایجاد فایل ورودی موقت: داده‌های self.input_data_for_puppeteer را در فایل self.temp_input_file_for_puppeteer به صورت JSON می‌نویسد.
+بررسی وجود اسکریپت: بررسی می‌کند که آیا فایل اسکریپت Puppeteer در مسیر self.puppeteer_script_path وجود دارد یا خیر. در صورت عدم وجود، با خطا خارج می‌شود.
+ایجاد نام فایل خروجی موقت: یک نام منحصر به فرد برای فایل خروجی JSON این تسک خاص (بر اساس gumid و timestamp) در base_data_dir ایجاد می‌کند.
+اجرای اسکریپت Puppeteer:
+دستور لازم برای اجرای Node.js (شامل مسیر اسکریپت، مسیر فایل ورودی، مسیر فایل خروجی، و URL Gemini) را آماده می‌کند.
+با استفاده از subprocess.Popen، پروسه Node.js را اجرا کرده و رفرنس آن را در self._process ذخیره می‌کند. stdout و stderr پروسه capture می‌شوند. creationflags برای جلوگیری از نمایش پنجره کنسول در ویندوز تنظیم می‌شود.
+با self._process.communicate() منتظر اتمام پروسه می‌ماند.
+بررسی مجدد برای توقف: پس از اتمام communicate، مجدداً _is_stopping را بررسی می‌کند. اگر در حین اجرای اسکریپت، درخواست توقف داده شده باشد، با خطا خارج می‌شود.
+پردازش نتیجه:
+خروجی‌های stdout و stderr اسکریپت را لاگ می‌کند.
+اگر کد بازگشتی (returncode) پروسه 0 (موفقیت) باشد:
+بررسی می‌کند که آیا فایل خروجی JSON ایجاد شده است یا خیر.
+اگر ایجاد شده، آن را خوانده و محتوای JSON را parse می‌کند.
+متن اصلی ارسال شده به ورکر (self.input_data_for_puppeteer['message']) و متن ترجمه شده (puppeteer_result.get("translated")) را استخراج می‌کند.
+اگر فیلد translated در خروجی وجود نداشته باشد یا null باشد، سیگنال translation_error را ارسال می‌کند.
+در غیر این صورت، سیگنال translation_success را با (gumid, متن اصلی پردازش شده، متن ترجمه شده) ارسال می‌کند.
+اگر کد بازگشتی غیر از 0 باشد، سیگنال translation_error را با جزئیات خطا (از stderr در صورت امکان) ارسال می‌کند.
+مدیریت خطاهای عمومی: خطاهای FileNotFoundError (اگر Node.js نصب نباشد) و سایر خطاهای پایتون در حین اجرای پروسه را گرفته و به صورت translation_error گزارش می‌دهد.
+پاکسازی: در بلوک finally، متدهای _cleanup_temp_input_file() و _cleanup_temp_file(temp_output_file_for_this_task) را برای حذف فایل‌های موقت ورودی و خروجی فراخوانی می‌کند و self._process را None می‌کند.
+_cleanup_temp_input_file(self):
+
+فایل ورودی موقت (self.temp_input_file_for_puppeteer) را در صورت وجود حذف می‌کند.
+_cleanup_temp_file(self, filepath: str):
+
+یک متد کمکی عمومی برای حذف یک فایل موقت در مسیر filepath در صورت وجود. شامل مدیریت خطای اولیه برای حذف فایل است.
+6. ورودی‌ها و خروجی‌ها
+
+ورودی‌های اصلی (از طریق سازنده):
+puppeteer_script_path: مسیر اسکریپت Node.js.
+input_data_for_puppeteer: دیکشنری حاوی متن برای ترجمه و سایر اطلاعات لازم برای اسکریپت.
+gemini_url: آدرس سرویس ترجمه.
+gumid: شناسه پیام.
+base_data_dir: مسیر برای ایجاد فایل‌های موقت.
+خروجی‌های اصلی (از طریق سیگنال‌ها):
+translation_started: اعلام شروع فرآیند برای یک gumid.
+translation_success: اعلام موفقیت ترجمه با gumid، متن اصلی پردازش شده، و متن ترجمه شده.
+translation_error: اعلام شکست ترجمه با gumid و پیام خطا.
+puppeteer_log: پیام‌های لاگ مربوط به اجرای Puppeteer.
+7. مدیریت خطا و لاگینگ
+
+کلاس از سیگنال puppeteer_log برای ارسال پیام‌های مربوط به اجرای اسکریپت خارجی استفاده می‌کند.
+خطاهای مختلفی که ممکن است در طول فرآیند رخ دهند (مانند عدم یافتن اسکریپت، خطا در ایجاد فایل موقت، خطا در اجرای Node.js، خطا در خواندن JSON خروجی، یا خطاهای عمومی پایتون) گرفته شده و از طریق سیگنال translation_error به همراه gumid و پیام خطای مناسب گزارش می‌شوند.
+درخواست توقف (stop_translation_process) سعی در terminate کردن پروسه subprocess دارد.
+8. اجرا در نخ (Threading)
+
+کلاس TranslationWorker از QObject ارث‌بری می‌کند و برای اجرا در یک QThread مجزا طراحی شده است. متد run_translation به عنوان نقطه ورود برای اجرا در نخ جدید عمل می‌کند. این اطمینان می‌دهد که اجرای زمان‌بر اسکریپت Puppeteer، رابط کاربری اصلی برنامه را مسدود نمی‌کند.
+این مستندات فنی باید درک روشنی از مسئولیت‌ها، عملکرد، و تعاملات این دو کلاس مهم در سیستم ترجمه برنامه شما ارائه دهد.

@@ -1,0 +1,15 @@
+{
+  "name": "gemi",
+  "version": "1.0.0",
+  "main": "gemini_auto.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "description": "",
+  "dependencies": {
+    "puppeteer-core": "^24.8.1"
+  }
+}

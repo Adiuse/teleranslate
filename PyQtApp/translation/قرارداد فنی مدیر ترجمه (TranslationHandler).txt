@@ -1,0 +1,183 @@
+﻿قرارداد فنی مدیر ترجمه (TranslationHandler)
+فایل: translation_handler.py
+
+1. مقدمه و هدف
+
+کلاس TranslationHandler به عنوان یک مولفه مرکزی برای مدیریت تمام جنبه‌های فرآیند ترجمه پیام‌ها در برنامه PyQtApp عمل می‌کند.
+مسئولیت‌های اصلی آن شامل موارد زیر است:
+
+مدیریت صف‌های اولویت‌دار ترجمه: دریافت درخواست‌های ترجمه برای پیام‌ها، نگهداری آن‌ها در چهار صف مجزا بر اساس مسیر و اولویت (ورودی/خروجی، بالا/پایین)، و پردازش آن‌ها با رعایت اولویت تعیین شده.
+اجرای وظایف ترجمه در نخ‌های جداگانه: برای هر درخواست ترجمه، یک TranslationWorker را در یک QThread مجزا اجرا می‌کند تا از مسدود شدن رابط کاربری اصلی جلوگیری شود.
+پردازش متن قبل از ارسال به ورکر: با استفاده از توابع کمکی (مانند process_text_for_translation_state2 از utils.py)، متنی که از قبل توسط LocalTranslatorApp پیشوندگذاری شده (مانند "Çevir: " یا "ترجمه کن: ") را برای جداسازی ایموجی‌های اطراف، پردازش می‌کند.
+ارتباط با TranslationWorker: مدیریت سیگنال‌های ارسال شده از TranslationWorker (شروع، موفقیت، یا شکست ترجمه) و پردازش نتایج.
+بازسازی متن پس از ترجمه: ترکیب مجدد ایموجی‌های جدا شده با متن ترجمه شده از ورکر (که همچنان پیشوند اصلی را دارد) برای به دست آوردن نتیجه نهایی که به LocalTranslatorApp بازگردانده می‌شود.
+اطلاع‌رسانی وضعیت: ارسال سیگنال‌هایی به سایر بخش‌های برنامه (به خصوص LocalTranslatorApp) در مورد وضعیت کلی صف‌ها، شروع، اتمام، یا شکست یک عملیات ترجمه، و پیام‌های لاگ.
+مدیریت منابع: نگهداری و پاکسازی نخ‌ها و ورکر‌های فعال ترجمه.
+دریافت پویا تنظیمات مسیر ترجمه: استفاده از ConfigManager برای دریافت URL و مسیر اسکریپت مناسب برای هر مسیر اولویت ترجمه (مثلاً ورودی-اولویت بالا، خروجی-اولویت پایین و غیره).
+
+2. وابستگی‌ها
+
+ماژول‌های استاندارد پایتون: datetime, collections.deque.
+کتابخانه PyQt6: QObject (به عنوان کلاس پایه)، pyqtSignal (برای تعریف سیگنال‌ها)، QThread (برای اجرای وظایف در نخ‌های پس‌زمینه)، pyqtSlot (برای تعریف اسلات‌ها).
+ماژول‌های داخلی پروژه:
+.translation_worker.TranslationWorker: کلاسی که عملیات واقعی اجرای اسکریپت Puppeteer را برای ترجمه انجام می‌دهد.
+..constants: برای دسترسی به ثابت‌های برنامه مانند سطوح لاگ و MAX_CONCURRENT_TRANSLATIONS، و همچنین کلیدهای مسیر اولویت (PATH_KEY_...).
+..utils.process_text_for_translation_state2: برای پردازش متن و جداسازی ایموجی‌ها.
+ConfigManager و DatabaseManager (نمونه‌هایی از این کلاس‌ها در سازنده دریافت می‌شوند).
+
+3. خصوصیات (Attributes) اصلی کلاس
+
+config_manager: ConfigManager: نمونه‌ای از مدیر تنظیمات، برای دسترسی به تنظیمات برنامه، به خصوص URLها و مسیرهای اسکریپت برای هر یک از 4 مسیر اولویت ترجمه از طریق متدهای getter اختصاصی آن (مانند get_incoming_high_priority_gemini_url_config).
+db_manager: DatabaseManager: نمونه‌ای از مدیر پایگاه داده، برای بررسی اینکه آیا پیامی قبلاً در دیتابیس ترجمه شده است یا خیر.
+_queue_incoming_high: deque: صف ترجمه برای پیام‌های ورودی (مثلاً از تلگرام به کاربر) که باید با اولویت بالا ترجمه شوند.
+_queue_outgoing_high: deque: صف ترجمه برای پیام‌های خروجی (مثلاً از کاربر به تلگرام) که باید با اولویت بالا ترجمه شوند.
+_queue_incoming_low: deque: صف ترجمه برای پیام‌های ورودی با اولویت پایین.
+_queue_outgoing_low: deque: صف ترجمه برای پیام‌های خروجی با اولویت پایین.
+هر آیتم در این چهار صف، یک دیکشنری است که حداقل شامل کلیدهای زیر می‌باشد:
+"gumid": شناسه منحصر به فرد پیام.
+"data_for_worker": دیکشنری حاوی داده‌های پیام که باید به TranslationWorker ارسال شود. این دیکشنری خود شامل کلید 'message' (متن هسته‌ای پیشونددار و بدون ایموجی‌های اطراف) و سایر متادیتای پیام مانند 'raw_original_text_with_all_emojis' و 'message_text_for_translator' است.
+"priority_path_key": یک رشته که مسیر و اولویت ترجمه را مشخص می‌کند (مثلاً "INCOMING_HIGH", "OUTGOING_LOW") و برای دریافت تنظیمات صحیح از ConfigManager استفاده می‌شود.
+"queued_at": زمان اضافه شدن به صف.
+_active_translation_threads: dict[str, QThread]: دیکشنری برای نگهداری نخ‌های QThread فعال که هر کدام یک TranslationWorker را اجرا می‌کنند. کلید، gumid پیام و مقدار، شیء QThread است.
+_active_workers: dict[str, TranslationWorker]: دیکشنری برای نگهداری نمونه‌های TranslationWorker فعال. کلید، gumid پیام و مقدار، شیء TranslationWorker است.
+_preserved_data_map: dict[str, dict[str, str]]: دیکشنری برای نگهداری موقت داده‌های مربوط به ایموجی‌های جدا شده (leading_emojis, trailing_emojis) و متن اصلی خام (raw_original_text، یعنی متن پیام قبل از هرگونه پیشوندگذاری یا پردازش ایموجی توسط LocalTranslatorApp یا TranslationHandler) برای هر gumid. این داده‌ها برای بازسازی متن کامل پس از دریافت ترجمه متن هسته‌ای از ورکر استفاده می‌شوند.
+
+4. سیگنال‌های (Signals) اصلی کلاس (بدون تغییر عمده در تعریف)
+
+translation_status_update = pyqtSignal(str): برای ارسال پیام‌های وضعیت کلی فرآیند ترجمه.
+translation_completed = pyqtSignal(dict): هنگامی که یک ترجمه با موفقیت انجام می‌شود، این سیگنال با یک دیکشنری حاوی اطلاعات کامل پیام (شامل gumid, original_message اصلی خام، translated_message نهایی با پیشوند و ایموجی، و translation_timestamp) ارسال می‌گردد.
+translation_failed = pyqtSignal(str, str): در صورت شکست یک ترجمه، این سیگنال با gumid پیام و یک رشته حاوی پیام خطا ارسال می‌شود.
+log_message_signal = pyqtSignal(str, str): برای ارسال پیام‌های لاگ داخلی TranslationHandler به بخش مرکزی لاگ برنامه.
+translation_queue_status_signal = pyqtSignal(bool, int): سیگنال برای اطلاع‌رسانی وضعیت کلی تمام چهار صف و تسک‌های فعال.
+پارامتر اول (bool): True اگر تمام چهار صف خالی باشند و هیچ تسک فعالی در حال اجرا نباشد، در غیر این صورت False.
+پارامتر دوم (int): تعداد کل آیتم‌های در حال پردازش (فعال) یا در انتظار (در تمام چهار صف).
+
+5. متدهای اصلی و رفتار آن‌ها
+
+__init__(self, config_manager, db_manager, parent=None):
+سازنده کلاس. نمونه‌هایی از ConfigManager و DatabaseManager را دریافت و ذخیره می‌کند.
+چهار صف اولویت‌دار ترجمه (_queue_incoming_high, _queue_outgoing_high, _queue_incoming_low, _queue_outgoing_low) و دیکشنری‌های مربوط به نخ‌ها و ورکر‌های فعال (_active_translation_threads, _active_workers) و داده‌های نگهداری شده (_preserved_data_map) را مقداردهی اولیه می‌کند.
+یک پیام لاگ برای مقداردهی اولیه TranslationHandler ارسال می‌کند.
+
+_log(self, message, level=constants.LOG_LEVEL_INFO):
+یک متد داخلی برای ارسال پیام لاگ از طریق سیگنال log_message_signal.
+سطح لاگ پیش‌فرض INFO است و در صورت نامعتبر بودن سطح ورودی، به پیش‌فرض بازمی‌گردد.
+
+is_queue_idle(self) -> bool:
+بررسی می‌کند که آیا تمام چهار صف ترجمه (_queue_incoming_high, _queue_outgoing_high, _queue_incoming_low, _queue_outgoing_low) خالی هستند و هیچ نخ ترجمه فعالی (_active_translation_threads) در حال اجرا نیست.
+True یا False برمی‌گرداند.
+
+get_pending_count(self) -> int:
+تعداد کل وظایف ترجمه در انتظار (مجموع آیتم‌ها در هر چهار صف) و در حال اجرا (تعداد نخ‌های فعال) را برمی‌گرداند.
+
+_emit_queue_status(self):
+وضعیت فعلی تمام صف‌ها (بر اساس is_queue_idle() و get_pending_count()) را از طریق سیگنال translation_queue_status_signal منتشر می‌کند.
+
+add_item_to_queue(self, gumid: str, message_data: dict, priority_path_key: str):
+متد اصلی برای افزودن یک درخواست ترجمه جدید به صف اولویت مناسب.
+ورودی‌ها:
+gumid: شناسه منحصر به فرد پیام.
+message_data: دیکشنری حاوی اطلاعات کامل پیام از LocalTranslatorApp. این دیکشنری باید شامل کلیدهای زیر باشد:
+'message_text_for_translator': متنی که پس از افزودن پیشوند مناسب (مانند "Çevir: " یا "ترجمه کن: ") توسط LocalTranslatorApp و احتمالاً حذف فایل‌ها، آماده شده است.
+'raw_original_text_with_all_emojis': متن اصلی پیام (قبل از هرگونه پردازش یا افزودن پیشوند توسط LocalTranslatorApp).
+(اختیاری) سایر اطلاعات لازم مانند source_lang, target_lang.
+priority_path_key: یک رشته که مسیر و اولویت ترجمه را مشخص می‌کند (مثلاً: "INCOMING_HIGH", "OUTGOING_LOW", که با ثابت‌های PATH_KEY_... در کلاس مطابقت دارد).
+رفتار:
+ابتدا بررسی می‌کند که آیا gumid از قبل در هر یک از چهار صف یا در لیست تسک‌های فعال وجود دارد یا خیر؛ اگر چنین بود، از افزودن مجدد خودداری می‌کند.
+سپس با استفاده از db_manager.get_message_data_by_gumid بررسی می‌کند که آیا پیام قبلاً در دیتابیس ترجمه شده است یا خیر؛ اگر ترجمه شده بود، از افزودن به صف خودداری می‌کند.
+متن message_data['message_text_for_translator'] (که پیشوند دارد) را با استفاده از utils.process_text_for_translation_state2 به سه بخش ایموجی‌های ابتدایی، متن هسته‌ای (که همچنان پیشوند را دارد)، و ایموجی‌های انتهایی تقسیم می‌کند.
+ایموجی‌های ابتدایی، انتهایی، و message_data['raw_original_text_with_all_emojis'] (متن اصلی خام بدون پیشوند) را در _preserved_data_map با کلید gumid ذخیره می‌کند.
+یک آیتم جدید (شامل gumid، یک کپی از message_data که فیلد 'message' آن با متن هسته‌ای پیشونددار جایگزین شده، و priority_path_key) به انتهای صف اولویت مربوطه (بر اساس priority_path_key) اضافه می‌شود.
+در صورت نامعتبر بودن priority_path_key یا خالی بودن متن پس از پردازش، پیام به صف اضافه نشده و عملیات متوقف می‌شود.
+پس از افزودن (یا عدم افزودن) آیتم، متد _emit_queue_status() و سپس _process_next_in_queue() را برای شروع پردازش (اگر شرایط مهیا باشد) فراخوانی می‌کند.
+
+_process_next_in_queue(self) (اسلات):
+این متد مسئول برداشتن آیتم بعدی از صف‌های ترجمه با رعایت اولویت و شروع یک نخ جدید برای پردازش آن است.
+ترتیب اولویت بررسی صف‌ها:
+1. _queue_incoming_high
+2. _queue_outgoing_high
+3. _queue_incoming_low
+4. _queue_outgoing_low
+شرایط اجرا:
+اگر تمام صف‌ها خالی باشند، کاری انجام نمی‌دهد (و اگر تسک فعالی هم نباشد، وضعیت صف را emit می‌کند).
+اگر تعداد نخ‌های فعال به constants.MAX_CONCURRENT_TRANSLATIONS رسیده باشد، منتظر می‌ماند و کاری انجام نمی‌دهد.
+رفتار:
+اولین آیتم را از اولین صف غیرخالی (طبق ترتیب اولویت بالا) برمی‌دارد (popleft).
+مجدداً در دیتابیس بررسی می‌کند که آیا پیام در فاصله بودن در صف، ترجمه شده است یا خیر؛ اگر چنین بود، آن را نادیده گرفته، _preserved_data_map را پاک کرده، وضعیت صف را به‌روز کرده و سعی در پردازش آیتم بعدی می‌کند.
+یک شیء QThread جدید ایجاد می‌کند.
+مقادیر puppeteer_script_path و gemini_url را به صورت پویا از self.config_manager بر اساس priority_path_key آیتم برداشته شده از صف، دریافت می‌کند. برای این کار از متدهای getter اختصاصی که در ConfigManager برای هر یک از 8 تنظیم مسیر ترجمه تعریف شده است، استفاده می‌شود (مثلاً self.config_manager.get_incoming_high_priority_gemini_url_config() برای priority_path_key == "INCOMING_HIGH").
+اگر actual_script_path یا actual_url (در صورتی که برای ورکر ضروری باشد) خالی برگردانده شود (مثلاً اگر فایل اسکریپت در ConfigManager به درستی پیدا نشد یا URL تنظیم نشده باشد)، خطا لاگ شده، سیگنال translation_failed ارسال شده و ورکر ایجاد نمی‌شود. سپس _cleanup_after_translation برای gumid مربوطه فراخوانی می‌شود.
+یک شیء TranslationWorker جدید با پارامترهای لازم (مسیر اسکریپت و URL دریافتی، داده‌های پیام از صف، gumid، و مسیر پایه داده‌ها از ConfigManager) ایجاد کرده و آن را به نخ جدید منتقل (moveToThread) می‌کند.
+سیگنال‌های TranslationWorker را به اسلات‌های مربوطه در TranslationHandler متصل می‌کند.
+سیگنال started از QThread را به متد run_translation از TranslationWorker متصل می‌کند.
+سیگنال finished از QThread را به یک تابع لامبدا که _cleanup_after_translation(gumid) را فراخوانی می‌کند، و همچنین به worker.deleteLater و thread.deleteLater متصل می‌کند.
+نخ و ورکر را در دیکشنری‌های _active_translation_threads و _active_workers با کلید gumid ذخیره می‌کند.
+نخ را با thread.start() اجرا می‌کند.
+وضعیت ترجمه و صف را به‌روز می‌کند.
+
+_on_worker_translation_started(self, gumid: str) (اسلات):
+هنگامی که TranslationWorker سیگنال translation_started را ارسال می‌کند، این اسلات فعال شده و یک پیام لاگ و یک پیام وضعیت ارسال می‌کند.
+
+_on_worker_translation_success(self, gumid: str, original_text_sent_to_worker: str, translated_text_from_worker: str) (اسلات):
+هنگامی که TranslationWorker سیگنال translation_success را ارسال می‌کند (به همراه gumid، متن هسته‌ای پیشونددار که به ورکر ارسال شده بود، و متن ترجمه شده توسط ورکر که آن هم پیشونددار است)، این اسلات فعال می‌شود.
+ایموجی‌های ابتدایی و انتهایی و متن اصلی خام (بدون پیشوند) را از _preserved_data_map (با استفاده از gumid) بازیابی می‌کند.
+متن ترجمه شده نهایی را با چسباندن ایموجی‌های ابتدایی، متن ترجمه شده از ورکر، و ایموجی‌های انتهایی به یکدیگر می‌سازد. این متن نهایی همچنان پیشوند را خواهد داشت.
+یک دیکشنری completed_data با اطلاعات کامل پیام (شامل gumid، متن اصلی خام یعنی original_message از _preserved_data_map، و متن ترجمه شده نهایی) آماده می‌کند.
+سیگنال translation_completed را با completed_data ارسال می‌کند.
+وضعیت ترجمه را به‌روز می‌کند.
+
+_on_worker_translation_error(self, gumid: str, error_message: str) (اسلات):
+هنگامی که TranslationWorker سیگنال translation_error را ارسال می‌کند، این اسلات فعال می‌شود.
+داده‌های نگهداری شده در _preserved_data_map برای gumid مربوطه را پاک می‌کند.
+سیگنال translation_failed را با gumid و error_message ارسال می‌کند.
+وضعیت ترجمه را به‌روز می‌کند.
+
+_cleanup_after_translation(self, gumid: str) (اسلات):
+هنگامی که یک نخ ترجمه (از طریق سیگنال finished خود QThread) به پایان می‌رسد، این اسلات با gumid مربوطه فراخوانی می‌شود.
+نخ و ورکر مربوط به gumid را از دیکشنری‌های _active_translation_threads و _active_workers حذف می‌کند.
+داده‌های نگهداری شده در _preserved_data_map برای آن gumid را نیز پاک می‌کند.
+وضعیت صف را با _emit_queue_status به‌روز می‌کند.
+متد _process_next_in_queue() را فراخوانی می‌کند تا در صورت وجود آیتم‌های دیگر در هر یک از چهار صف و ظرفیت خالی، پردازش بعدی آغاز شود.
+
+stop_all_translations(self):
+این متد برای متوقف کردن تمام فعالیت‌های ترجمه طراحی شده است.
+تمام آیتم‌های موجود در هر چهار صف ترجمه (_queue_incoming_high, _queue_outgoing_high, _queue_incoming_low, _queue_outgoing_low) را پاک می‌کند.
+برای تمام نخ‌های فعال در _active_translation_threads، به همان روش قبلی (فراخوانی stop_translation_process ورکر، ارسال quit و terminate در صورت نیاز) عمل می‌کند.
+تمام دیکشنری‌های مربوط به تسک‌های فعال و داده‌های موقت را پاک می‌کند.
+وضعیت نهایی صف را با _emit_queue_status به‌روز می‌کند.
+
+6. ورودی‌ها و خروجی‌ها (Inputs/Outputs)
+
+ورودی‌های اصلی:
+درخواست‌های ترجمه از طریق متد add_item_to_queue (شامل gumid، دیکشنری message_data با ساختار مشخص، و priority_path_key).
+تنظیمات برنامه از ConfigManager (به خصوص URLها و مسیرهای اسکریپت برای هر یک از 8 مسیر تنظیمات ترجمه).
+اطلاعات پیام از DatabaseManager (برای بررسی ترجمه‌های قبلی).
+خروجی‌های اصلی (از طریق سیگنال‌ها):
+translation_completed: دیکشنری حاوی اطلاعات پیام ترجمه شده (original_message به متن اصلی خام و translated_message به متن نهایی با پیشوند و ایموجی اشاره دارد).
+translation_failed: شناسه پیام (gumid) و پیام خطا.
+translation_status_update: پیام‌های متنی برای نمایش وضعیت.
+log_message_signal: پیام‌های لاگ برای ثبت.
+translation_queue_status_signal: وضعیت کلی چهار صف و تسک‌های فعال.
+
+7. مدیریت خطا و لاگینگ
+
+کلاس از متد _log خود (که سیگنال log_message_signal را ارسال می‌کند) برای ثبت وقایع مهم، مراحل پردازش، و خطاها با سطوح مختلف استفاده می‌کند.
+خطاهای احتمالی در افزودن به صف، پردازش صف (مانند priority_path_key نامعتبر یا عدم دریافت تنظیمات معتبر از ConfigManager)، و ارتباط با ورکرها مدیریت و لاگ می‌شوند.
+در صورت عدم یافتن داده‌های مورد نیاز (مانند _preserved_data_map پس از موفقیت ورکر)، هشدارهای مناسب لاگ می‌شوند.
+متد stop_all_translations شامل منطقی برای توقف ایمن و پاکسازی نخ‌ها و تمام چهار صف است.
+
+8. چندنخی (Multithreading)
+
+TranslationHandler از QThread برای اجرای هر وظیفه ترجمه در یک نخ جداگانه استفاده می‌کند.
+این کار از مسدود شدن نخ اصلی UI جلوگیری کرده و به برنامه اجازه می‌دهد پاسخگو باقی بماند.
+تعداد نخ‌های همزمان فعال توسط constants.MAX_CONCURRENT_TRANSLATIONS محدود می‌شود (این محدودیت به صورت سراسری برای تمام وظایف از هر چهار صف اعمال می‌شود).
+مدیریت ایجاد، شروع، و پاکسازی نخ‌ها و ورکرها به دقت انجام می‌شود.
+
+9. کلیدهای مسیر اولویت (Priority Path Keys)
+
+این کلاس از کلیدهای رشته‌ای استاندارد که به عنوان ثابت‌های کلاس تعریف شده‌اند، برای شناسایی مسیرهای اولویت استفاده می‌کند:
+PATH_KEY_INCOMING_HIGH = "INCOMING_HIGH"
+PATH_KEY_INCOMING_LOW = "INCOMING_LOW"
+PATH_KEY_OUTGOING_HIGH = "OUTGOING_HIGH"
+PATH_KEY_OUTGOING_LOW = "OUTGOING_LOW"
+این کلیدها هنگام فراخوانی add_item_to_queue توسط ماژول بالاتر (مانند LocalTranslatorApp) ارسال شده و در TranslationHandler برای انتخاب صف مناسب و دریافت تنظیمات صحیح از ConfigManager استفاده می‌شوند.

@@ -1,0 +1,112 @@
+قرارداد فنی مدیر پایگاه داده (DatabaseManager)
+1. مقدمه و هدف
+
+کلاس DatabaseManager به عنوان یک لایه انتزاعی (abstraction layer) برای تعامل با پایگاه داده SQLite در برنامه PyQtApp عمل می‌کند. هدف اصلی این کلاس، کپسوله کردن تمام عملیات مربوط به پایگاه داده، از جمله ایجاد جداول، افزودن و به‌روزرسانی داده‌ها (upsert)، خواندن داده‌ها، و مدیریت اتصال به پایگاه داده است. این کلاس اطمینان حاصل می‌کند که تمام تعاملات با دیتابیس به صورت یکپارچه و با مدیریت خطای مناسب انجام شود. همچنین، این کلاس مسئولیت مدیریت schema ی دیتابیس (مانند افزودن ستون‌های جدید یا تغییر نام ستون‌های قدیمی برای سازگاری با نسخه‌های جدیدتر برنامه) را نیز بر عهده دارد.
+
+2. وابستگی‌ها
+
+ماژول‌های استاندارد پایتون: sqlite3 (برای تمام عملیات مربوط به پایگاه داده SQLite)، datetime (برای مدیریت timestamp ها).
+ماژول داخلی constants: برای دسترسی به مقادیر ثابت برنامه مانند نام جدول لیست چت‌ها (CHAT_LIST_TABLE_NAME)، نام ستون‌ها، و سطوح مختلف لاگ.
+3. خصوصیات (Attributes) اصلی کلاس
+
+self.db_path: str: مسیر کامل فایل پایگاه داده SQLite. این مسیر در سازنده کلاس دریافت می‌شود.
+self.db_conn: sqlite3.Connection | None: شیء اتصال به پایگاه داده SQLite. در صورت موفقیت‌آمیز بودن اتصال، این متغیر به نمونه‌ای از sqlite3.Connection اشاره می‌کند، در غیر این صورت None خواهد بود.
+self._logger_callback: callable | None: یک تابع callback (اختیاری) که برای لاگ کردن پیام‌های مربوط به عملیات دیتابیس استفاده می‌شود. اگر این callback ارائه نشود، پیام‌ها مستقیماً در کنسول چاپ می‌شوند. این callback معمولاً متد _log از کلاس LocalTranslatorApp است.
+4. متدهای اصلی و رفتار آن‌ها
+
+الف) متدهای مقداردهی اولیه و مدیریت schema:
+
+__init__(self, db_path: str, logger_callback=None):
+سازنده کلاس. مسیر فایل دیتابیس و تابع callback لاگر را دریافت می‌کند.
+متد _init_database() را برای راه‌اندازی و مقداردهی اولیه پایگاه داده فراخوانی می‌کند.
+_log(self, message, level=constants.LOG_LEVEL_INFO):
+یک متد داخلی برای لاگ کردن پیام‌ها. اگر _logger_callback موجود باشد، از آن استفاده می‌کند، در غیر این صورت پیام را در کنسول چاپ می‌کند.
+_table_has_column(self, table_name: str, column_name: str) -> bool:
+یک متد داخلی کمکی که بررسی می‌کند آیا جدول table_name ستونی با نام column_name دارد یا خیر. از PRAGMA table_info استفاده می‌کند. True یا False برمی‌گرداند.
+_rename_column_if_exists(self, table_name: str, old_column_name: str, new_column_name: str):
+یک متد داخلی کمکی که اگر ستون old_column_name در جدول table_name وجود داشته باشد و ستون new_column_name وجود نداشته باشد، نام ستون قدیمی را به نام جدید تغییر می‌دهد (ALTER TABLE ... RENAME COLUMN). این برای مهاجرت schema های قدیمی مفید است.
+_add_column_if_not_exists(self, table_name: str, column_name: str, column_definition: str):
+یک متد داخلی کمکی که اگر ستون column_name در جدول table_name وجود نداشته باشد، آن را با تعریف column_definition به جدول اضافه می‌کند (ALTER TABLE ... ADD COLUMN). این برای افزودن قابلیت‌های جدید به schema بدون از دست دادن داده‌های موجود استفاده می‌شود.
+_init_database(self):
+این متد حیاتی، مسئولیت اصلی راه‌اندازی پایگاه داده را بر عهده دارد:
+اتصال به فایل دیتابیس SQLite در مسیر self.db_path را برقرار می‌کند. اگر فایل وجود نداشته باشد، ایجاد می‌شود. check_same_thread=False برای اجازه استفاده از اتصال در نخ‌های مختلف (هرچند باید با احتیاط استفاده شود) تنظیم شده است.
+ایجاد/به‌روزرسانی جدول translations:
+جدول translations را با ستون‌های مشخص (شامل gumid به عنوان کلید اصلی، chat_id, sender, original_message, media_local_path, media_type, thumbnail_local_path, translated_message, direction, timestamp, source_lang, target_lang, translation_timestamp, telegram_message_id, و last_updated) ایجاد می‌کند (CREATE TABLE IF NOT EXISTS).
+با استفاده از _rename_column_if_exists و _add_column_if_not_exists، schema ی جدول translations را برای سازگاری با نسخه‌های قبلی و افزودن ستون‌های جدید (مانند ستون‌های مربوط به مدیا و telegram_message_id) مدیریت می‌کند.
+ایندکس‌هایی (idx_chat_id_timestamp, idx_translations_telegram_message_id) برای بهبود عملکرد کوئری‌ها بر روی این جدول ایجاد می‌کند.
+ایجاد/به‌روزرسانی جدول chat_list (با نام از constants.CHAT_LIST_TABLE_NAME):
+جدول chat_list را با ستون‌های مشخص (شامل chat_id به عنوان کلید اصلی، title, chat_type, url, last_interaction_timestamp, last_message_preview, unread_count, pinned, profile_photo_local_path, و last_updated) ایجاد می‌کند.
+با استفاده از _add_column_if_not_exists، ستون‌های جدیدی مانند url و profile_photo_local_path را به این جدول اضافه می‌کند.
+ایندکس‌هایی (idx_chat_list_last_interaction, idx_chat_list_title) برای بهبود عملکرد کوئری‌ها بر روی این جدول ایجاد می‌کند.
+تمام تغییرات schema را commit می‌کند.
+در صورت بروز هرگونه sqlite3.Error در طول این فرآیند، خطا را لاگ کرده، self.db_conn را None قرار داده و یک RuntimeError ایجاد می‌کند تا برنامه از ادامه کار با دیتابیس نامعتبر بازداشته شود.
+ب) متدهای عمومی اجرای کوئری:
+
+execute_query(self, query: str, params: tuple = (), fetch_one: bool = False, fetch_all: bool = False, commit: bool = False):
+یک متد مرکزی و عمومی برای اجرای هر نوع کوئری SQL.
+ورودی‌ها: رشته کوئری query، یک تاپل از پارامترها params (برای جلوگیری از SQL injection)، و فلگ‌های بولین Workspace_one (برای خواندن یک ردیف)، Workspace_all (برای خواندن تمام ردیف‌ها)، و commit (برای اجرای دستورات DML مانند INSERT, UPDATE, DELETE).
+در صورت عدم وجود اتصال به دیتابیس، خطا را لاگ کرده و None برمی‌گرداند.
+کوئری را با پارامترهای داده شده اجرا می‌کند.
+اگر commit برابر True باشد، تغییرات را commit کرده و cursor.rowcount (که می‌تواند تعداد ردیف‌های تحت تأثیر یا lastrowid باشد بسته به نوع کوئری و درایور SQLite) را برمی‌گرداند.
+اگر Workspace_one برابر True باشد، اولین ردیف نتیجه را (به صورت تاپل) برمی‌گرداند.
+اگر Workspace_all برابر True باشد، تمام ردیف‌های نتیجه را (به صورت لیستی از تاپل‌ها) برمی‌گرداند.
+اگر هیچ‌کدام از Workspace_one, Workspace_all, commit فعال نباشند و کوئری با موفقیت اجرا شود (مثلاً برای دستورات DDL که خودشان commit می‌شوند)، True برمی‌گرداند.
+در صورت بروز sqlite3.Error، خطا را لاگ کرده و None برمی‌گرداند.
+ج) متدهای مربوط به جدول translations (پیام‌ها):
+
+upsert_message_data(self, msg_data: dict) -> bool:
+یک دیکشنری msg_data حاوی اطلاعات یک پیام را دریافت می‌کند.
+بررسی می‌کند که کلیدهای ضروری (gumid, chat_id) در msg_data موجود باشند.
+یک کوئری INSERT ... ON CONFLICT(gumid) DO UPDATE ... را برای افزودن پیام جدید یا به‌روزرسانی پیام موجود (بر اساس gumid) اجرا می‌کند.
+از COALESCE در بخش UPDATE برای اطمینان از اینکه فیلدهایی که در داده‌های جدید None هستند، مقادیر قبلی خود را در دیتابیس از دست نمی‌دهند (مگر اینکه مقدار جدیدی برای آن‌ها ارائه شده باشد) استفاده می‌کند.
+True در صورت موفقیت و False در صورت بروز خطا برمی‌گرداند.
+get_message_data_by_gumid(self, gumid: str) -> dict | None:
+gumid یک پیام را دریافت کرده و اطلاعات کامل آن را از جدول translations می‌خواند.
+یک دیکشنری حاوی تمام فیلدهای پیام (با نام‌های کلید مناسب برای استفاده در UI یا سایر بخش‌ها) در صورت یافتن پیام برمی‌گرداند، در غیر این صورت None.
+get_messages_for_chat(self, chat_id: str, limit: int = constants.MAX_MESSAGES_TO_LOAD_PER_CHAT, offset: int = 0, sort_order: str = "ASC") -> list[dict]:
+پیام‌های مربوط به یک chat_id خاص را با امکان صفحه‌بندی (limit, offset) و ترتیب‌دهی (sort_order بر اساس timestamp) از جدول translations می‌خواند.
+لیستی از دیکشنری‌ها (هر دیکشنری معرف یک پیام) را برمی‌گرداند. در صورت عدم یافتن پیام یا بروز خطا، لیست خالی برمی‌گرداند.
+update_message_gumid_and_status(self, update_data: dict) -> bool:
+برای به‌روزرسانی gumid یک پیام (مثلاً پس از ارسال موفق پیام موقت و دریافت telegram_message_id واقعی) و همچنین telegram_message_id, timestamp, و direction آن استفاده می‌شود.
+update_data باید شامل old_gumid, new_gumid, telegram_message_id, chat_id, و timestamp جدید باشد.
+True در صورت موفقیت (اگر حداقل یک ردیف به‌روز شود) و False در غیر این صورت برمی‌گرداند.
+get_all_untranslated_messages_for_chat(self, chat_id: str) -> list[dict]:
+تمام پیام‌هایی را از یک chat_id خاص که هنوز ترجمه نشده‌اند (translated_message آن‌ها NULL یا خالی است) و دارای متن اصلی یا مدیا هستند، به ترتیب timestamp صعودی برمی‌گرداند.
+برای عملیات ترجمه دسته‌ای تمام پیام‌های یک چت استفاده می‌شود.
+get_last_n_messages_for_chat_with_translation_status(self, chat_id: str, n: int) -> list[dict]:
+n پیام آخر (بر اساس timestamp) را برای یک chat_id خاص به همراه وضعیت ترجمه‌شان برمی‌گرداند.
+نتایج را به ترتیب صعودی timestamp (یعنی قدیمی‌ترین از n پیام اول) برمی‌گرداند.
+delete_translations_for_chat(self, chat_id: str) -> bool:
+تمام رکوردهای مربوط به یک chat_id خاص را از جدول translations حذف می‌کند.
+برای پاکسازی تاریخچه ترجمه‌های یک چت استفاده می‌شود. True در صورت موفقیت برمی‌گرداند.
+د) متدهای مربوط به جدول chat_list (لیست چت‌ها):
+
+upsert_chat_info(self, chat_id: str, title: str, chat_type: str, url: str | None, last_interaction_timestamp: int | None, last_message_preview: str | None, unread_count: int, pinned: int, profile_photo_local_path: str | None) -> bool:
+اطلاعات یک چت را در جدول chat_list وارد یا به‌روزرسانی می‌کند (بر اساس chat_id).
+از CASE WHEN ... ELSE ... END در بخش UPDATE برای اطمینان از اینکه فقط فیلدهایی که مقادیر معتبر جدیدی برای آن‌ها ارائه شده، به‌روز می‌شوند و مقادیر قبلی برای فیلدهای دیگر حفظ می‌شوند، استفاده می‌کند.
+شامل ستون جدید profile_photo_local_path برای ذخیره مسیر عکس پروفایل محلی است.
+get_chat_info(self, chat_id: str) -> dict | None:
+اطلاعات کامل یک چت با chat_id مشخص را از جدول chat_list می‌خواند و به صورت یک دیکشنری برمی‌گرداند. شامل profile_photo_local_path.
+get_all_chats(self, order_by: str = "last_interaction_timestamp DESC", limit: int | None = None) -> list[dict]:
+تمام چت‌های ذخیره شده در جدول chat_list را با امکان ترتیب‌دهی (بر اساس ستون‌های مجاز و جهت ASC/DESC) و محدودیت تعداد (limit) برمی‌گرداند. شامل profile_photo_local_path.
+update_chat_last_interaction(self, chat_id: str, timestamp: int | None = None, last_message_preview: str | None = None) -> bool:
+فیلدهای last_interaction_timestamp و (اختیاری) last_message_preview را برای یک چت مشخص در جدول chat_list به‌روز می‌کند. اگر timestamp ارائه نشود، از زمان فعلی استفاده می‌کند.
+ه) متد بستن اتصال:
+
+close_connection(self):
+اتصال به پایگاه داده (self.db_conn) را در صورت باز بودن، می‌بندد.
+این متد باید هنگام خروج از برنامه فراخوانی شود تا از صحت و کامل بودن داده‌ها اطمینان حاصل شود.
+5. مدیریت schema و مهاجرت داده‌ها (Schema Management and Migration)
+
+کلاس DatabaseManager از طریق متدهای _table_has_column, _rename_column_if_exists, و _add_column_if_not_exists قابلیت مدیریت تغییرات schema را به صورت ابتدایی فراهم می‌کند. این به برنامه اجازه می‌دهد که با نسخه‌های قدیمی‌تر دیتابیس که ممکن است برخی ستون‌ها را نداشته باشند یا نام ستون‌های متفاوتی داشته باشند، سازگار باشد و آن‌ها را به schema ی جدیدتر ارتقا دهد.
+به عنوان مثال، ستون قدیمی image_reference به media_local_path تغییر نام داده شده و ستون‌های جدیدی مانند media_type, thumbnail_local_path, telegram_message_id (برای جدول translations) و url, profile_photo_local_path (برای جدول chat_list) در صورت عدم وجود، اضافه می‌شوند.
+6. مدیریت خطا و لاگینگ
+
+تمام عملیات دیتابیس در بلوک‌های try-except sqlite3.Error انجام می‌شوند.
+در صورت بروز خطا، پیام خطا با استفاده از _log (که می‌تواند از logger_callback خارجی استفاده کند) ثبت می‌شود.
+متدهای اصلی معمولاً در صورت بروز خطا None یا False برمی‌گردانند تا کد فراخواننده بتواند خطا را مدیریت کند.
+متد _init_database در صورت بروز خطای جدی در راه‌اندازی دیتابیس، RuntimeError ایجاد می‌کند تا از اجرای برنامه با دیتابیس معیوب جلوگیری شود.
+7. چندنخی (Threading)
+
+اتصال به دیتابیس با check_same_thread=False ایجاد می‌شود. این به معنی آن است که شیء اتصال می‌تواند بین نخ‌های مختلف به اشتراک گذاشته شود. با این حال، خود عملیات SQLite ذاتاً thread-safe نیستند و اگر برنامه از چند نخ برای دسترسی همزمان به دیتابیس استفاده می‌کند، باید مکانیزم‌های قفل‌گذاری (locking) خارجی توسط کد فراخواننده برای جلوگیری از تداخل داده‌ها پیاده‌سازی شود. در حال حاضر، به نظر نمی‌رسد DatabaseManager خود شامل چنین مکانیزم‌هایی باشد.
+این سند مشخصات فنی، عملکرد، ساختار، ورودی‌ها، خروجی‌ها، و تعاملات کلاس DatabaseManager را بر اساس فایل database_manager.py ارائه شده، تشریح می‌کند.

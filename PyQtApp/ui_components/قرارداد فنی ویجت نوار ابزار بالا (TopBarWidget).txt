@@ -1,0 +1,102 @@
+قرارداد فنی ویجت نوار ابزار بالا (TopBarWidget)
+فایل: PyQtApp/ui_components/top_bar_widget.py
+
+1. مقدمه و هدف
+
+کلاس TopBarWidget یک ویجت (QWidget) در برنامه PyQtApp است که در بالای پنجره اصلی قرار می‌گیرد و به عنوان نوار ابزار اصلی برنامه عمل می‌کند. این ویجت شامل دکمه‌هایی برای کنترل اتصال به تلگرام، نمایش اطلاعات چت فعال، و اجرای دستورات مختلف مربوط به ترجمه و مدیریت چت (مانند ترجمه پیام‌های اخیر، ترجمه همه پیام‌های چت، پاکسازی ترجمه‌های چت) و همچنین دکمه‌ای برای باز کردن دیالوگ تنظیمات برنامه است.
+
+2. وابستگی‌ها
+
+ماژول‌های استاندارد پایتون: os.
+کتابخانه PyQt6: QWidget, QHBoxLayout, QLabel, QPushButton, QSpacerItem, QSizePolicy, pyqtSignal, Qt, QSize, pyqtSlot, QPixmap.
+ماژول داخلی پروژه:
+..constants: برای دسترسی به ثابت‌هایی مانند انواع چت (CHAT_TYPE_*) و تعداد پیام‌ها برای ترجمه دسته‌ای (NUM_RECENT_MESSAGES_FOR_BULK_TRANSLATE).
+3. خصوصیات (Attributes) اصلی کلاس
+
+ویجت‌های UI:
+connect_telegram_button: QPushButton: دکمه‌ای برای اتصال یا قطع اتصال از تلگرام. متن و ظاهر آن بر اساس وضعیت اتصال تغییر می‌کند.
+chat_type_icon_label: QLabel: برای نمایش آیکون نوع چت فعال (کاربر، گروه، کانال، بات).
+active_chat_label: QLabel: برای نمایش عنوان چت فعال فعلی.
+translate_last_button: QPushButton: دکمه برای درخواست ترجمه آخرین پیام(های) قابل مشاهده.
+translate_bulk_recent_button: QPushButton: دکمه برای درخواست ترجمه N پیام اخیر ترجمه نشده چت فعلی.
+translate_all_chat_button: QPushButton: دکمه برای درخواست ترجمه تمام پیام‌های ترجمه نشده چت فعلی.
+clear_chat_button: QPushButton: دکمه برای پاکسازی تمام پیام‌ها و ترجمه‌های ذخیره شده برای چت فعلی.
+settings_button: QPushButton: دکمه برای باز کردن دیالوگ تنظیمات برنامه.
+وضعیت داخلی:
+_current_chat_type: str: نوع چت فعال فعلی را نگهداری می‌کند (از مقادیر تعریف شده در constants).
+4. سیگنال‌های (Signals) اصلی کلاس
+
+این ویجت چندین سیگنال برای اطلاع‌رسانی به کلاس والد (LocalTranslatorApp) در مورد اقدامات کاربر ارسال می‌کند:
+
+settings_button_clicked = pyqtSignal(): هنگامی که دکمه "تنظیمات" کلیک می‌شود.
+translate_last_visible_messages_requested = pyqtSignal(int): هنگامی که دکمه "ترجمه آخرین" کلیک می‌شود. پارامتر int تعداد پیام‌های درخواستی برای ترجمه است (در کد فعلی همیشه 1 است).
+translate_bulk_recent_untranslated_requested = pyqtSignal(): هنگامی که دکمه "ترجمه N پیام" کلیک می‌شود.
+translate_all_chat_untranslated_requested = pyqtSignal(): هنگامی که دکمه "ترجمه همه چت" کلیک می‌شود.
+clear_chat_translations_requested = pyqtSignal(): هنگامی که دکمه "پاکسازی چت" کلیک می‌شود.
+connect_telegram_button_clicked = pyqtSignal(): هنگامی که دکمه اتصال/قطع اتصال تلگرام کلیک می‌شود.
+5. متدهای اصلی و رفتار آن‌ها
+
+__init__(self, parent=None):
+
+سازنده کلاس. متد _init_ui() را برای ساخت رابط کاربری فراخوانی می‌کند و _current_chat_type را مقداردهی اولیه می‌کند.
+_init_ui(self):
+
+چیدمان اصلی ویجت (QHBoxLayout) را ایجاد می‌کند.
+تمام دکمه‌ها (connect_telegram_button, translate_last_button, translate_bulk_recent_button, translate_all_chat_button, clear_chat_button, settings_button) و لیبل‌ها (chat_type_icon_label, active_chat_label) را نمونه‌سازی، نام‌گذاری (برای setObjectName جهت استایل‌دهی احتمالی)، و پیکربندی اولیه (مانند setToolTip) می‌کند.
+دکمه‌ها را به سیگنال‌های مربوطه متصل می‌کند. (توجه: translate_last_button از لامبدا برای ارسال پارامتر به سیگنال استفاده می‌کند).
+دکمه‌های مربوط به کنترل چت و ترجمه را در ابتدا غیرفعال (setEnabled(False)) می‌کند.
+عناصر را به چیدمان اضافه کرده و یک QSpacerItem برای هل دادن دکمه تنظیمات به سمت راست قرار می‌دهد.
+_update_chat_type_icon(None) را برای تنظیم وضعیت اولیه آیکون نوع چت فراخوانی می‌کند.
+update_active_chat(self, chat_title: str | None, chat_type: str | None) (اسلات):
+
+این متد از خارج کلاس (معمولاً توسط LocalTranslatorApp هنگام انتخاب یک چت جدید) فراخوانی می‌شود تا اطلاعات چت فعال در نوار بالا به‌روز شود.
+_current_chat_type را به‌روز می‌کند.
+active_chat_label را با عنوان چت جدید (یا "چت فعال: مشخص نیست" اگر عنوان None باشد) تنظیم می‌کند و setToolTip آن را نیز به‌روز می‌کند.
+متد _update_chat_type_icon را با نوع چت جدید فراخوانی می‌کند.
+_update_chat_type_icon(self, chat_type: str | None):
+
+یک متد داخلی برای به‌روزرسانی chat_type_icon_label بر اساس chat_type ورودی.
+نام فایل آیکون مناسب (از پوشه ICONS_DIR که مسیر آن در ابتدای فایل محاسبه شده) را بر اساس نوع چت (user, group, channel, bot, unknown) تعیین می‌کند. برای انواع private و supergroup به ترتیب از آیکون‌های user و group استفاده می‌کند.
+QPixmap را از فایل آیکون بارگذاری کرده و در chat_type_icon_label نمایش می‌دهد. در صورت عدم یافتن فایل .svg، سعی در بارگذاری فایل .png با همان نام می‌کند.
+setToolTip آیکون را نیز با نوع چت تنظیم می‌کند.
+در صورت عدم وجود نوع چت یا آیکون، لیبل آیکون را پاک و مخفی می‌کند.
+set_chat_control_buttons_enabled(self, enabled: bool) (اسلات):
+
+وضعیت فعال/غیرفعال بودن دکمه‌های "ترجمه آخرین"، ("ترجمه N پیام" - که البته این بیشتر توسط وضعیت صف کنترل می‌شود اما اینجا هم یک کنترل اولیه دارد)، "ترجمه همه چت"، و "پاکسازی چت" را تنظیم می‌کند. این متد معمولاً زمانی فراخوانی می‌شود که یک چت فعال می‌شود یا اتصال تلگرام برقرار/قطع می‌شود.
+update_telegram_button_status(self, is_connected: bool, username: str | None = None) (اسلات):
+
+ظاهر و متن دکمه connect_telegram_button را بر اساس وضعیت اتصال به تلگرام به‌روز می‌کند.
+اگر is_connected True باشد: متن دکمه نام کاربر لاگین شده را نمایش می‌دهد (مثلاً "تلگرام: متصل (username)")، toolTip را به "برای قطع اتصال..." تغییر می‌دهد، و استایل دکمه را برای نشان دادن وضعیت اتصال (پس‌زمینه سبز) تغییر می‌دهد.
+اگر is_connected False باشد: متن دکمه را به "اتصال به تلگرام" برمی‌گرداند، toolTip را به "برای اتصال..." تغییر می‌دهد، و استایل دکمه را به حالت پیش‌فرض برمی‌گرداند.
+set_bulk_translation_buttons_enabled_based_on_queue(self, enabled: bool) (اسلات):
+
+وضعیت فعال/غیرفعال بودن دکمه‌های ترجمه دسته‌ای (translate_bulk_recent_button و translate_all_chat_button) را بر اساس وضعیت صف ترجمه تنظیم می‌کند.
+پارامتر enabled معمولاً نشان می‌دهد که آیا صف ترجمه بیکار است و چت فعالی برای ترجمه وجود دارد یا خیر.
+toolTip این دکمه‌ها را نیز بر اساس وضعیت (آماده به کار یا مشغول بودن صف) به‌روز می‌کند.
+(توجه: در کد اشاره شده که دکمه "ترجمه آخرین" ممکن است مستقل از این وضعیت کنترل شود).
+6. ورودی‌ها و خروجی‌های اصلی
+
+ورودی‌های اصلی (از طریق فراخوانی متد یا سیگنال‌های دریافتی از والد):
+اطلاعات چت فعال (chat_title, chat_type) از طریق متد update_active_chat.
+وضعیت اتصال تلگرام (is_connected, username) از طریق متد update_telegram_button_status.
+وضعیت فعال/غیرفعال شدن دکمه‌های کنترل چت از طریق set_chat_control_buttons_enabled.
+وضعیت فعال/غیرفعال شدن دکمه‌های ترجمه دسته‌ای از طریق set_bulk_translation_buttons_enabled_based_on_queue.
+کلیک کاربر روی دکمه‌ها.
+خروجی‌های اصلی (از طریق سیگنال‌ها):
+settings_button_clicked
+translate_last_visible_messages_requested
+translate_bulk_recent_untranslated_requested
+translate_all_chat_untranslated_requested
+clear_chat_translations_requested
+connect_telegram_button_clicked
+7. مدیریت وضعیت و خطا
+
+مسیر پوشه آیکون‌ها (ICONS_DIR) در ابتدای فایل محاسبه می‌شود و در صورت عدم موفقیت در یافتن پوشه، پیام هشدار چاپ می‌شود.
+_update_chat_type_icon در صورت عدم یافتن فایل آیکون، آن را پاک می‌کند.
+وضعیت فعال/غیرفعال بودن دکمه‌ها به دقت بر اساس وضعیت برنامه (اتصال تلگرام، انتخاب چت، وضعیت صف ترجمه) مدیریت می‌شود.
+8. نکات پیاده‌سازی و طراحی
+
+تفکیک مسئولیت: این ویجت به خوبی مسئولیت‌های مربوط به نوار ابزار بالایی را کپسوله می‌کند.
+استفاده از سیگنال‌ها: برای اطلاع‌رسانی اقدامات کاربر به کلاس والد (LocalTranslatorApp) از سیگنال‌های PyQt استفاده شده است که یک الگوی خوب برای جداسازی مولفه‌هاست.
+واکنش به وضعیت برنامه: ظاهر و عملکرد ویجت (مانند متن دکمه اتصال، فعال بودن دکمه‌های ترجمه) به صورت پویا بر اساس وضعیت کلی برنامه تغییر می‌کند.
+آیکون‌ها: از آیکون‌های SVG (یا PNG به عنوان fallback) برای نمایش بصری نوع چت استفاده می‌کند.

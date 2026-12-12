@@ -1,0 +1,165 @@
+
+# Secrets and credentials
+.env
+.env.*
+!.env.example
+*.session*
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Browser authentication profiles
+**/puppeteer-gemini-profile/
+**/puppeteer-login-profile/
+**/chrome-profile/
+**/user-data-dir/
+
+# Dependencies
+**/node_modules/
+**/venv/
+**/.venv/
+**/__pycache__/
+*.py[cod]
+
+# Runtime data
+/data/
+**/SharedData/
+**/UserSelectedDataDirectory/
+*.sqlite
+*.sqlite3
+*.db
+*.db-*
+*.log
+*.log.txt
+puppeteer_in_*.json
+puppeteer_out_*.json
+
+# Caches
+**/.cache/
+.pytest_cache/
+.mypy_cache/
+
+# Debug artifacts
+**/debug_screenshots/
+**/debug_*.html
+**/debug_*.png
+**/warmup_dom_*.html
+
+# Backup files
+*.bak
+*.bak[0-9]*
+
+# Build artifacts
+**/dist/
+**/build/
+
+# OS
+.DS_Store
+
+# Teleranslate public release cleanup
+.env
+.env.*
+!.env.example
+*.session*
+*.pem
+*.key
+*.p12
+*.pfx
+
+**/puppeteer-gemini-profile/
+**/puppeteer-login-profile/
+**/puppeteer*profile/
+**/chrome-profile/
+**/user-data-dir/
+**/Cookies
+**/Login Data
+**/History
+**/Local Storage/
+**/Session Storage/
+**/trusted_vault.pb
+
+**/node_modules/
+**/venv*/
+**/.venv/
+**/__pycache__/
+*.py[cod]
+
+**/.cache/
+.cache/
+/Diff/
+
+/data/
+/SharedData/
+**/UserSelectedDataDirectory/
+*.sqlite*
+*.db*
+*.log
+*.log.*
+*.log.txt
+
+**/debug_screenshots/
+**/debug_*.html
+**/debug_*.png
+**/warmup_dom_*.html
+
+*.bak
+*.bak[0-9]*
+
+NodeJsTranslator/gemini_translator - Copy.js
+PyQtApp/translation/translation_handler - Copy.py
+NodeJsTranslator/gemini_translator_nodejs.txt
+NodeJsTranslator/new 1.txt
+PyQtApp/translation/New Text Document.txt
+tree-structure.txt
+
+**/dist/
+**/build/
+.DS_Store
+
+/Diff/
+/data/
+/SharedData/
+**/node_modules/
+**/venv*/
+**/.venv/
+**/__pycache__/
+**/.cache/
+**/puppeteer*/
+*.session*
+*.log
+*.log.*
+*.db*
+*.sqlite*
+*.pyc
+*.bak
+*.bak[0-9]*
+**/debug_screenshots/
+**/debug_*.html
+**/debug_*.png
+NodeJsTranslator/gemini_translator - Copy.js
+NodeJsTranslator/gemini_translator_nodejs.txt
+NodeJsTranslator/new 1.txt
+PyQtApp/translation/translation_handler - Copy.py
+PyQtApp/translation/New Text Document.txt
+tree-structure.txt
+
+# Dependencies and generated files
+node_modules/
+venv/
+venv*/
+.venv/
+__pycache__/
+.ruff_cache/
+Thumbs.db
+# Images excluded from Git repository
+*.[pP][nN][gG]
+*.[gG][iI][fF]
+# Gemi publishing exclusions
+puppeteer-login-profile/
+*.jks
+*.keystore
+**/credentials.json
+**/secrets.json
+**/token.json
+**/cookies.json
