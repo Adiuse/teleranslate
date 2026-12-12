@@ -59,9 +59,10 @@ bad-host:99999
 socks4://wrong-scheme:1080
 user:pass@host.example:1080
 """
-        proxies, rejected = parse_proxy_source(text, source)
+        proxies, rejected, records_read = parse_proxy_source(text, source)
         self.assertEqual(len(proxies), 2)
         self.assertGreaterEqual(rejected, 3)
+        self.assertEqual(records_read, 6)
         self.assertEqual(
             {proxy_endpoint_key(item) for item in proxies},
             {
@@ -72,8 +73,9 @@ user:pass@host.example:1080
 
     def test_parses_bracketed_ipv6(self):
         source = {"name": "ipv6", "protocol": "socks5"}
-        proxies, rejected = parse_proxy_source("[2606:4700:4700::1111]:1080", source)
+        proxies, rejected, records_read = parse_proxy_source("[2606:4700:4700::1111]:1080", source)
         self.assertEqual(rejected, 0)
+        self.assertEqual(records_read, 1)
         self.assertEqual(len(proxies), 1)
         self.assertEqual(proxies[0]["host"], "2606:4700:4700::1111")
 
@@ -91,20 +93,22 @@ user:pass@host.example:1080
 
     def test_private_and_loopback_ip_literals_are_rejected(self):
         source = {"name": "private", "protocol": "socks5"}
-        proxies, rejected = parse_proxy_source(
+        proxies, rejected, records_read = parse_proxy_source(
             "127.0.0.1:1080\n10.0.0.1:1080\n192.168.1.1:1080",
             source,
         )
         self.assertEqual(proxies, [])
         self.assertEqual(rejected, 3)
+        self.assertEqual(records_read, 3)
 
     def test_invalid_host_and_empty_lines_are_ignored(self):
         source = {"name": "invalid", "protocol": "socks5"}
-        proxies, rejected = parse_proxy_source(
+        proxies, rejected, records_read = parse_proxy_source(
             "\n# comment\nnot a proxy\nbad host:1080\nhost.example:0\n",
             source,
         )
         self.assertEqual(proxies, [])
+        self.assertEqual(records_read, 3)
         self.assertGreaterEqual(rejected, 2)
 
 

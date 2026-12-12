@@ -362,7 +362,7 @@ class SettingsDialog(QDialog):
         self.config_manager.set_telegram_proxy_sources(sources)
         self.config_manager.save_all_settings()
         if not self.proxy_controller.refresh_proxies(api_id, api_hash):
-            self.proxy_status_label.setText("اسکن شروع نشد؛ ابتدا Fetch Proxies را اجرا کنید.")
+            self.proxy_status_label.setText("اسکن شروع نشد؛ pool خالی است یا عملیات دیگری در حال اجراست.")
 
     def _browse_data_dir(self): # برای انتخاب پوشه داده‌های برنامه
         self._browse_specific_directory(self.data_dir_edit, "انتخاب پوشه داده‌های برنامه")
@@ -490,6 +490,8 @@ class SettingsDialog(QDialog):
                 proxy_p = int(settings_data["proxy_port_str"])
                 if not (1 <= proxy_p <= 65535): raise ValueError("پورت خارج از محدوده است")
             except ValueError: return False, "پورت پروکسی باید یک عدد صحیح بین 1 و 65535 باشد."
+            if bool(settings_data["proxy_username"]) != bool(settings_data["proxy_password"]):
+                return False, "نام کاربری و رمز عبور پروکسی باید هر دو تکمیل شوند یا هر دو خالی باشند."
             
         return True, "اعتبارسنجی موفقیت‌آمیز بود."
 

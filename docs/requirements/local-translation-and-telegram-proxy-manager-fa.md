@@ -222,7 +222,7 @@
 ### وضعیت پیاده‌سازی پروکسی در کد
 
 - `PyQtApp/telegram_proxy_manager.py`: registry منابع GitHub، واکشی با timeout و محدودیت اندازه، parser و اعتبارسنجی، deduplication، pool محلی با جایگزینی داده‌های منابع موفق و حفظ داده‌های منبع ناموفق، اسکن با حداکثر ۱۶ Worker، probe واقعی Telethon با `MemorySession`، رد IPهای خصوصی و DNSهای غیرعمومی، توقف امن عملیات هم‌زمان، health check و failover.
-- `PyQtApp/config_manager.py`: ذخیره mode، منابع، pool، پروکسی فعال، آمار منابع، زمان آخرین واکشی/بررسی و شکست‌های متوالی.
+- `PyQtApp/config_manager.py`: ذخیره mode، منابع، pool، پروکسی فعال، آمار هر منبع شامل تعداد رکوردهای خوانده‌شده/معتبر/ردشده، آخرین تلاش و آخرین واکشی موفق هر منبع، زمان آخرین واکشی کلی/بررسی سلامت و شکست‌های متوالی.
 - `PyQtApp/ui_components/settings_dialog.py`: انتخاب Manual/Automatic، ویرایش registry منابع، دکمه‌های Fetch Proxies و Refresh و نمایش وضعیت/پیشرفت.
 - `PyQtApp/main_app.py` و `PyQtApp/telegram_manager.py`: اتصال واقعی Telethon با پروکسی منتخب، جلوگیری از direct fallback در حالت Automatic، رد گزینه‌ای که اتصال واقعی session نتواند با آن برقرار شود، نگهداری همان session هنگام failover و حذف اطلاعات احراز هویت از log.
 - `PyQtApp/requirements-proxy.txt`: وابستگی اختیاری PySocks برای transportهای SOCKS/HTTP.

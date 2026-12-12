@@ -17,7 +17,7 @@ import urllib.request
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
-from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
+from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal, pyqtSlot
 
 from . import constants
 
@@ -139,13 +139,14 @@ def _valid_host(host: str, public_only: bool = False) -> bool:
         return bool(_HOSTNAME_RE.fullmatch(candidate))
 
 
-def parse_proxy_source(text: str, source: dict) -> tuple[list[dict], int]:
+def parse_proxy_source(text: str, source: dict) -> tuple[list[dict], int, int]:
     protocol = str(source.get("protocol", "socks5")).strip().lower()
     if protocol not in SUPPORTED_PROXY_PROTOCOLS:
-        return [], 0
+        return [], 0, 0
 
     proxies = {}
     rejected = 0
+    records_read = 0
     for raw_line in (text or "").splitlines():
         line = raw_line.strip()
         if not line or line.startswith("#"):
@@ -153,6 +154,7 @@ def parse_proxy_source(text: str, source: dict) -> tuple[list[dict], int]:
         line = re.split(r"\s+#", line, maxsplit=1)[0].strip()
         if not line:
             continue
+        records_read += 1
 
         host = ""
         port = None
@@ -197,7 +199,7 @@ def parse_proxy_source(text: str, source: dict) -> tuple[list[dict], int]:
         }
         proxies[proxy_endpoint_key(endpoint)] = endpoint
 
-    return list(proxies.values()), rejected
+    return list(proxies.values()), rejected, records_read
 
 
 def build_telethon_proxy_config(
@@ -216,6 +218,8 @@ def build_telethon_proxy_config(
     port = int(port)
     if not 1 <= port <= 65535:
         raise ValueError("Proxy port must be between 1 and 65535.")
+    if bool(username) != bool(password):
+        raise ValueError("Proxy username and password must either both be set or both be empty.")
 
     try:
         import socks
@@ -303,8 +307,9 @@ async def _probe_telegram_proxy_async(
         return False, f"{type(error).__name__}: {str(error)[:240]}"
     finally:
         try:
-            if client.is_connected():
-                await asyncio.wait_for(client.disconnect(), timeout=3)
+            # Disconnect even after a failed connect attempt so partially-open
+            # sockets/transports are not left behind in the probe thread.
+            await asyncio.wait_for(client.disconnect(), timeout=3)
         except Exception:
             pass
 
@@ -359,10 +364,10 @@ def _fetch_source(source: dict) -> tuple[dict, list[dict], int, str]:
         if len(payload) > MAX_SOURCE_BYTES:
             raise ValueError("فایل منبع از حد مجاز ۲ مگابایت بزرگ‌تر است.")
         content = payload.decode("utf-8-sig", errors="strict")
-        proxies, rejected = parse_proxy_source(content, source)
-        return source, proxies, rejected, ""
+        proxies, rejected, records_read = parse_proxy_source(content, source)
+        return source, proxies, rejected, records_read, ""
     except Exception as error:
-        return source, [], 0, f"{type(error).__name__}: {str(error)[:240]}"
+        return source, [], 0, 0, f"{type(error).__name__}: {str(error)[:240]}"
 
 
 class ProxyOperationThread(QThread):
@@ -425,6 +430,7 @@ class ProxyOperationThread(QThread):
         )
         collected = []
         stats = []
+        results_by_name = {}
         if enabled_sources:
             with concurrent.futures.ThreadPoolExecutor(
                 max_workers=min(4, len(enabled_sources))
@@ -436,17 +442,32 @@ class ProxyOperationThread(QThread):
                 for future in concurrent.futures.as_completed(futures):
                     if self.cancel_event.is_set():
                         break
-                    source, proxies, rejected, error = future.result()
-                    collected.extend(proxies)
-                    stats.append(
-                        {
-                            "name": source["name"],
-                            "url": source["url"],
-                            "valid": len(proxies),
-                            "rejected": rejected,
-                            "error": error,
-                        }
+                    source, proxies, rejected, records_read, error = future.result()
+                    results_by_name[source["name"]] = (
+                        proxies,
+                        rejected,
+                        records_read,
+                        error,
                     )
+
+        # Keep the configured source order (primary before backup) in the pool.
+        for source in enabled_sources:
+            result = results_by_name.get(source["name"])
+            if result is None:
+                continue
+            proxies, rejected, records_read, error = result
+            collected.extend(proxies)
+            stats.append(
+                {
+                    "name": source["name"],
+                    "url": source["url"],
+                    "records_read": records_read,
+                    "valid": len(proxies),
+                    "rejected": rejected,
+                    "duplicates": max(0, records_read - rejected - len(proxies)),
+                    "error": error,
+                }
+            )
         unique = {}
         for endpoint in collected:
             unique[proxy_endpoint_key(endpoint)] = endpoint
@@ -599,8 +620,10 @@ class TelegramProxyManager(QObject):
         stats = self.config_manager.get_telegram_proxy_source_stats()
         source_summary = "؛ ".join(
             (
-                f"{item.get('name')}: {int(item.get('valid', 0))} معتبر، "
-                f"{int(item.get('rejected', 0))} ردشده"
+                f"{item.get('name')}: {int(item.get('records_read', 0))} رکورد، "
+                f"{int(item.get('valid', 0))} معتبر، "
+                f"{int(item.get('rejected', 0))} ردشده، "
+                f"آخرین موفقیت: {item.get('last_success_at') or 'ندارد'}"
                 + (f"، خطا: {item.get('error')}" if item.get("error") else "")
             )
             for item in stats
@@ -619,6 +642,7 @@ class TelegramProxyManager(QObject):
             status += f" | آمار منابع: {source_summary}"
         return status
 
+    @pyqtSlot(str)
     def _set_status(self, message: str, level: str = "INFO"):
         self.status_changed.emit(message)
         if self.logger_callback:
@@ -639,6 +663,7 @@ class TelegramProxyManager(QObject):
         thread.start()
         return True
 
+    @pyqtSlot()
     def _handle_thread_finished(self):
         # A bound QObject slot ensures this callback is marshalled to the
         # controller's Qt thread rather than running in the worker thread.
@@ -654,7 +679,14 @@ class TelegramProxyManager(QObject):
         if self._pending_scan:
             api_id, api_hash = self._pending_scan
             self._pending_scan = None
-            QTimer.singleShot(0, lambda: self.refresh_proxies(api_id, api_hash))
+            QTimer.singleShot(
+                0,
+                lambda: self.refresh_proxies(
+                    api_id,
+                    api_hash,
+                    queue_if_busy=True,
+                ),
+            )
 
     def fetch_proxies(self, sources: list[dict] | None = None) -> bool:
         if self._shutdown_requested:
@@ -672,7 +704,12 @@ class TelegramProxyManager(QObject):
             return False
         return True
 
-    def refresh_proxies(self, api_id: int | str, api_hash: str) -> bool:
+    def refresh_proxies(
+        self,
+        api_id: int | str,
+        api_hash: str,
+        queue_if_busy: bool = False,
+    ) -> bool:
         if self._shutdown_requested:
             return False
         try:
@@ -684,7 +721,14 @@ class TelegramProxyManager(QObject):
             self._set_status("API Hash تلگرام برای آزمایش واقعی پروکسی خالی است.", "ERROR")
             return False
         if self.is_busy:
-            self._pending_scan = (api_id, str(api_hash))
+            if not queue_if_busy:
+                self._set_status(
+                    "یک عملیات واکشی/آزمایش در حال اجراست؛ اسکن تکراری شروع یا صف‌بندی نشد.",
+                    "WARN",
+                )
+                return False
+            if self._pending_scan is None:
+                self._pending_scan = (api_id, str(api_hash))
             self._set_status("اسکن پس از پایان عملیات جاری در صف قرار گرفت.")
             return True
 
@@ -709,7 +753,8 @@ class TelegramProxyManager(QObject):
             parent=self,
         )
         if not self._start_thread(thread):
-            self._pending_scan = (api_id, str(api_hash))
+            if queue_if_busy and self._pending_scan is None:
+                self._pending_scan = (api_id, str(api_hash))
             return False
         return True
 
@@ -721,6 +766,7 @@ class TelegramProxyManager(QObject):
         self._active_proxy = None
         self.config_manager.set_telegram_proxy_active(None)
         self.config_manager.set_telegram_proxy_failures(0)
+        self.config_manager.save_all_settings()
         self._consecutive_failures = 0
         self._set_status(
             f"پروکسی {endpoint.get('host')}:{endpoint.get('port')} رد شد؛ "
@@ -760,11 +806,28 @@ class TelegramProxyManager(QObject):
         )
         self._start_thread(thread)
 
+    @pyqtSlot(object)
     def _handle_fetch_completed(self, payload: dict):
         if self._shutdown_requested:
             return
         new_proxies = payload.get("proxies", []) if isinstance(payload, dict) else []
         stats = payload.get("stats", []) if isinstance(payload, dict) else []
+        fetched_at = payload.get("fetched_at", "") if isinstance(payload, dict) else ""
+        previous_stats = {
+            str(item.get("name", "")).casefold(): item
+            for item in self.config_manager.get_telegram_proxy_source_stats()
+            if isinstance(item, dict)
+        }
+        for item in stats:
+            if not isinstance(item, dict):
+                continue
+            item["last_attempt_at"] = fetched_at
+            previous = previous_stats.get(str(item.get("name", "")).casefold(), {})
+            item["last_success_at"] = (
+                previous.get("last_success_at", "")
+                if item.get("error")
+                else fetched_at
+            )
         enabled_sources = {
             str(source.get("name", "")).casefold()
             for source in self.config_manager.get_telegram_proxy_sources()
@@ -797,7 +860,6 @@ class TelegramProxyManager(QObject):
                 continue
         self._pool = list(merged.values())[:MAX_PROXY_POOL_SIZE]
         self.config_manager.set_telegram_proxy_pool(self._pool)
-        fetched_at = payload.get("fetched_at", "") if isinstance(payload, dict) else ""
         if fetched_at:
             self.config_manager.set_telegram_proxy_last_fetch(fetched_at)
         self.config_manager.set_telegram_proxy_source_stats(stats)
@@ -812,8 +874,10 @@ class TelegramProxyManager(QObject):
         )
         source_summaries = [
             (
-                f"{item.get('name')}: {int(item.get('valid', 0))} معتبر، "
-                f"{int(item.get('rejected', 0))} ردشده"
+                f"{item.get('name')}: {int(item.get('records_read', 0))} رکورد، "
+                f"{int(item.get('valid', 0))} معتبر، "
+                f"{int(item.get('rejected', 0))} ردشده، "
+                f"آخرین موفقیت: {item.get('last_success_at') or 'ندارد'}"
                 + (f"، خطا: {item.get('error')}" if item.get("error") else "")
             )
             for item in stats
@@ -825,6 +889,7 @@ class TelegramProxyManager(QObject):
         self.pool_updated.emit(len(self._pool), len(stats), status)
         self.fetch_completed.emit(len(self._pool), status)
 
+    @pyqtSlot(object, str)
     def _handle_scan_completed(self, endpoint, message: str):
         if self._shutdown_requested:
             return
@@ -843,13 +908,19 @@ class TelegramProxyManager(QObject):
             self.proxy_selected.emit(dict(endpoint))
             self.scan_completed.emit(True, status)
         else:
-            self._active_proxy = None
-            self.config_manager.set_telegram_proxy_active(None)
-            self.config_manager.save_all_settings()
             status = message or "پروکسی متصل پیدا نشد."
+            if self._active_proxy:
+                status += (
+                    f" پروکسی فعال قبلی ({self._active_proxy.get('host')}:"
+                    f"{self._active_proxy.get('port')}) حفظ شد."
+                )
+            else:
+                self.config_manager.set_telegram_proxy_active(None)
+                self.config_manager.save_all_settings()
             self._set_status(status, "ERROR")
             self.scan_completed.emit(False, status)
 
+    @pyqtSlot(bool, str)
     def _handle_probe_completed(self, healthy: bool, detail: str):
         if self._shutdown_requested:
             return

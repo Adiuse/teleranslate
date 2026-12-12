@@ -169,6 +169,7 @@ class LocalTranslatorApp(QMainWindow):
         )
         self.telegram_proxy_manager.status_changed.connect(self._handle_proxy_status)
         self.telegram_proxy_manager.pool_updated.connect(self._handle_proxy_pool_updated)
+        self.telegram_proxy_manager.scan_progress.connect(self._handle_proxy_scan_progress)
         self.telegram_proxy_manager.proxy_selected.connect(self._handle_auto_proxy_selected)
         self.telegram_proxy_manager.scan_completed.connect(self._handle_auto_proxy_scan_completed)
         self.telegram_proxy_manager.failover_requested.connect(self._handle_auto_proxy_failover_requested)
@@ -348,12 +349,21 @@ class LocalTranslatorApp(QMainWindow):
     def _handle_proxy_status(self, message: str):
         self.statusBar().showMessage(str(message), 15_000)
 
+    @pyqtSlot(int, int, int)
+    def _handle_proxy_scan_progress(self, completed: int, total: int, active: int):
+        message = (
+            f"آزمایش پروکسی‌های تلگرام: {completed}/{total} بررسی‌شده؛ "
+            f"{active} Worker فعال (حداکثر ۱۶)."
+        )
+        self.statusBar().showMessage(message)
+        self.telegram_connection_status_signal.emit(message)
+
     @pyqtSlot(int, int, str)
     def _handle_proxy_pool_updated(self, count: int, source_count: int, message: str):
         if self._auto_proxy_connect_pending:
             if count > 0:
                 api_id, api_hash, _ = self._get_telegram_api_credentials()
-                self.telegram_proxy_manager.refresh_proxies(api_id, api_hash)
+                self.telegram_proxy_manager.refresh_proxies(api_id, api_hash, queue_if_busy=True)
             else:
                 self._auto_proxy_connect_pending = False
                 self.telegram_connection_status_signal.emit("هیچ پروکسی معتبری در منابع دریافت نشد.")
@@ -492,7 +502,7 @@ class LocalTranslatorApp(QMainWindow):
                 return
         self.telegram_manager = None
         api_id, api_hash, _ = self._get_telegram_api_credentials()
-        self.telegram_proxy_manager.refresh_proxies(api_id, api_hash)
+        self.telegram_proxy_manager.refresh_proxies(api_id, api_hash, queue_if_busy=True)
 
     async def _handle_auto_proxy_connection_failure(self, error):
         self._log(
@@ -520,7 +530,7 @@ class LocalTranslatorApp(QMainWindow):
         self._auto_proxy_connect_pending = True
         self.telegram_proxy_manager.reject_active_proxy(str(error))
         api_id, api_hash, _ = self._get_telegram_api_credentials()
-        self.telegram_proxy_manager.refresh_proxies(api_id, api_hash)
+        self.telegram_proxy_manager.refresh_proxies(api_id, api_hash, queue_if_busy=True)
 
     def _initialize_telegram_manager(self):
         """مقداردهی اولیه TelegramManager بر اساس تنظیمات فعلی. اتصال برقرار نمی‌کند."""
@@ -840,9 +850,14 @@ class LocalTranslatorApp(QMainWindow):
             self._auto_proxy_connect_pending = True
             self.telegram_connection_status_signal.emit("در حال آماده‌سازی پروکسی خودکار تلگرام...")
             if self.telegram_proxy_manager.get_pool_count() == 0:
-                self.telegram_proxy_manager.fetch_proxies()
+                started = self.telegram_proxy_manager.fetch_proxies()
+                if not started and not self.telegram_proxy_manager.is_busy:
+                    self._auto_proxy_connect_pending = False
+                    self.telegram_connection_status_signal.emit(
+                        "واکشی منابع پروکسی شروع نشد؛ registry را در تنظیمات بررسی کنید."
+                    )
             else:
-                self.telegram_proxy_manager.refresh_proxies(api_id, api_hash)
+                self.telegram_proxy_manager.refresh_proxies(api_id, api_hash, queue_if_busy=True)
             return
 
         if not self.telegram_manager:
