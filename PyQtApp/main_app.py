@@ -27,6 +27,7 @@ from .utils import log_to_console_and_file
 from . import utils
 from .config_manager import ConfigManager
 from .database_manager import DatabaseManager
+from .log_sanitizer import sanitize_log_message
 _TRANSLATION_HANDLER_IMPORT_ERROR = None
 try:
     from .translation.translation_handler import TranslationHandler
@@ -653,6 +654,7 @@ class LocalTranslatorApp(QMainWindow):
             self.telegram_manager = None
 
     def _log(self, message: str, level: str = constants.LOG_LEVEL_INFO):
+        message = sanitize_log_message(message)
         log_filepath_val = None
         if hasattr(self, 'config_manager') and self.config_manager:
             try:
@@ -1032,7 +1034,7 @@ class LocalTranslatorApp(QMainWindow):
             if success:
                 me = await self.telegram_manager.get_me()
                 username = me.username if me and hasattr(me, 'username') and me.username else (me.first_name if me and hasattr(me, 'first_name') else "کاربر")
-                self._log(f"اتصال به تلگرام موفقیت آمیز بود. کاربر: {username}", constants.LOG_LEVEL_SUCCESS)
+                self._log("اتصال به تلگرام با موفقیت احراز هویت شد.", constants.LOG_LEVEL_SUCCESS)
                 if self.config_manager.get_telegram_proxy_mode() == "automatic":
                     api_id, api_hash, _ = self._get_telegram_api_credentials()
                     self.telegram_proxy_manager.start_health_monitor(api_id, api_hash)
@@ -1629,7 +1631,11 @@ class LocalTranslatorApp(QMainWindow):
         # Use the message_text variable populated earlier
         # Ensure is_emoji_only check handles potential None or empty string input gracefully
         is_only_emojis_check_result = utils.is_emoji_only(message_text) if message_text else False # Added check if message_text is not empty
-        self._log(f"{log_msg_prefix} Check for incoming emoji-only bypass. Message text (starts): '{message_text[:50]}...'. is_emoji_only result: {is_only_emojis_check_result}", constants.LOG_LEVEL_DEBUG)
+        self._log(
+            f"{log_msg_prefix} Emoji-only check completed; message_length={len(message_text)}; "
+            f"is_emoji_only={is_only_emojis_check_result}.",
+            constants.LOG_LEVEL_DEBUG,
+        )
 
 
         if is_incoming and not is_from_history_fetch and is_only_emojis_check_result:
@@ -1672,7 +1678,11 @@ class LocalTranslatorApp(QMainWindow):
             self._log(f"{log_msg_prefix} Checking criteria for sending to translator:", constants.LOG_LEVEL_DEBUG)
             self._log(f"{log_msg_prefix}   is_incoming: {is_incoming}", constants.LOG_LEVEL_DEBUG)
             self._log(f"{log_msg_prefix}   not is_from_history_fetch: {not is_from_history_fetch}", constants.LOG_LEVEL_DEBUG)
-            self._log(f"{log_msg_prefix}   text_to_translate_check: '{text_to_translate_check[:50]}...' (Is True: {bool(text_to_translate_check)})", constants.LOG_LEVEL_DEBUG) # Check boolean value of text
+            self._log(
+                f"{log_msg_prefix} Translation eligibility checked; "
+                f"text_length={len(text_to_translate_check)}; eligible={bool(text_to_translate_check)}.",
+                constants.LOG_LEVEL_DEBUG,
+            )
             self._log(f"{log_msg_prefix}   not is_already_translated_in_db: {not is_already_translated_in_db}", constants.LOG_LEVEL_DEBUG)
             self._log(f"{log_msg_prefix}   is_user_or_bot_chat: {is_user_or_bot_chat}", constants.LOG_LEVEL_DEBUG)
 
@@ -1744,7 +1754,10 @@ class LocalTranslatorApp(QMainWindow):
         """
         gumid = message_data_main_app.get("gumid")
         if not gumid:
-            self._log(f"خطا: GUMID برای ارسال به صف ترجمه نیست: {message_data_main_app}", constants.LOG_LEVEL_ERROR)
+            self._log(
+                f"خطا: GUMID برای ارسال به صف ترجمه نیست؛ payload_keys={sorted(message_data_main_app.keys())[:20]}.",
+                constants.LOG_LEVEL_ERROR,
+            )
             return
 
         # بررسی اولیه برای پیام‌های خالی یا فقط شامل فضای خالی (منطق موجود قبلی)
@@ -1893,7 +1906,11 @@ class LocalTranslatorApp(QMainWindow):
             # اضافه کردن آیتم به صف TranslationHandler (منطق موجود)
             # این فراخوانی، پیام را به صف داخلی TranslationHandler اضافه می‌کند که مسئول ارتباط با سرویس Node.js است.
             self.translation_handler.add_item_to_queue(gumid, data_for_th_q, priority_path_key_for_th)
-            self._log(f"پیام {gumid} به صف TranslationHandler (مسیر: '{priority_path_key_for_th}') ارسال شد. متن پیشونددار: '{msg_txt_for_th_proc[:70]}...'", constants.LOG_LEVEL_QUEUE)
+            self._log(
+                f"پیام {gumid} به صف TranslationHandler ارسال شد؛ path={priority_path_key_for_th}; "
+                f"source_length={len(msg_txt_for_th_proc)}.",
+                constants.LOG_LEVEL_QUEUE,
+            )
 
 
 
@@ -1907,7 +1924,10 @@ class LocalTranslatorApp(QMainWindow):
         if not user_text or not user_text.strip():
             self._log("کاربر تلاش برای ارسال پیام خالی کرد، نادیده گرفته شد.", constants.LOG_LEVEL_INFO); self.input_area_widget.clear_input(); return
 
-        self._log(f"کاربر درخواست ارسال پیام: '{user_text}' به چت '{self.current_selected_chat_title}' (ID: {self.current_selected_chat_id}) را دارد.", constants.LOG_LEVEL_INFO)
+        self._log(
+            f"درخواست ارسال پیام ثبت شد؛ text_length={len(user_text)}؛ destination=[REDACTED].",
+            constants.LOG_LEVEL_INFO,
+        )
         local_gumid = f"pyqt_local_{uuid.uuid4().hex[:12]}" # شناسه یکتای محلی برای پیام ارسالی
         
         # ساخت دیکشنری داده‌های پیام برای ذخیره در DB و نمایش اولیه در UI
@@ -1961,9 +1981,15 @@ class LocalTranslatorApp(QMainWindow):
             self._log("Error: Completed translation data from TH is missing GUMID.", constants.LOG_LEVEL_ERROR)
             return
 
-        self._log(f"[HandleComplete GUMID:{gumid}] Processing result from TH with status '{status_from_handler}'. "
-                  f"Original user text (from Node): '{raw_original_text_from_user}'. "
-                  f"Response from Node: '{response_from_node}'", constants.LOG_LEVEL_DEBUG)
+        provider = completed_msg_data_from_th.get("translation_provider") or self.translation_engine
+        if provider not in {"gemini", "local"}:
+            provider = self.translation_engine
+        self._log(
+            f"[HandleComplete GUMID:{gumid}] Processing result; status={status_from_handler}; "
+            f"provider={provider}; original_length={len(str(raw_original_text_from_user or ''))}; "
+            f"response_length={len(str(response_from_node or ''))}.",
+            constants.LOG_LEVEL_DEBUG,
+        )
 
         original_payload_for_context = completed_msg_data_from_th.get('original_message_payload')
         if not original_payload_for_context: # Try reading from database if not in payload
@@ -2000,10 +2026,18 @@ class LocalTranslatorApp(QMainWindow):
             # For incoming messages, we display the Node.js response (translation or error/status from Node) in the UI
             if is_node_timeout_or_no_response:
                 ui_translation_display_text = f"[مترجم پاسخی نداد: {response_from_node}]"
-                self._log(f"[HandleComplete GUMID:{gumid}] Incoming message: Translator did not respond or response was invalid (Status from Node: {response_from_node}).", constants.LOG_LEVEL_WARN)
+                self._log(
+                    f"[HandleComplete GUMID:{gumid}] Incoming translation response invalid; "
+                    f"response_length={len(str(response_from_node or ''))}.",
+                    constants.LOG_LEVEL_WARN,
+                )
             elif is_node_specific_error:
                 ui_translation_display_text = f"[خطای مترجم: {response_from_node}]"
-                self._log(f"[HandleComplete GUMID:{gumid}] Incoming message: Specific error from translator (Node.js): {response_from_node}", constants.LOG_LEVEL_ERROR)
+                self._log(
+                    f"[HandleComplete GUMID:{gumid}] Incoming provider error; "
+                    f"response_length={len(str(response_from_node or ''))}.",
+                    constants.LOG_LEVEL_ERROR,
+                )
             elif status_from_handler == "success" and response_from_node:
                 # We assume response_from_node is the cleaned translation (without prefix)
                 ui_translation_display_text = response_from_node
@@ -2041,13 +2075,21 @@ class LocalTranslatorApp(QMainWindow):
 
             # Handle Node.js timeout or no response for outgoing messages
             elif is_node_timeout_or_no_response:
-                self._log(f"[HandleComplete GUMID:{gumid}] Outgoing message: Translator did not respond or response was invalid (Status from Node: {response_from_node}). Original message will NOT be sent to Telegram.", constants.LOG_LEVEL_WARN)
+                self._log(
+                    f"[HandleComplete GUMID:{gumid}] Outgoing translation response invalid; "
+                    f"response_length={len(str(response_from_node or ''))}; message not sent.",
+                    constants.LOG_LEVEL_WARN,
+                )
                 ui_translation_display_text = f"[ترجمه ناموفق: {response_from_node}]" # Inform user in UI
                 text_to_send_to_telegram_api = None # Original message is NOT sent
 
             # Handle specific Node.js errors for outgoing messages
             elif is_node_specific_error:
-                self._log(f"[HandleComplete GUMID:{gumid}] Outgoing message: Specific error from translator (Node.js): {response_from_node}. Original message will NOT be sent to Telegram.", constants.LOG_LEVEL_ERROR)
+                self._log(
+                    f"[HandleComplete GUMID:{gumid}] Outgoing provider error; "
+                    f"response_length={len(str(response_from_node or ''))}; message not sent.",
+                    constants.LOG_LEVEL_ERROR,
+                )
                 ui_translation_display_text = f"[ترجمه ناموفق: {response_from_node}]"
                 text_to_send_to_telegram_api = None
 
@@ -2079,7 +2121,10 @@ class LocalTranslatorApp(QMainWindow):
             # Handle successful translation with a non-empty response from Node
             elif status_from_handler == "success" and response_from_node and response_from_node.strip():
                 pure_translation = response_from_node
-                self._log(f"[OutgoingDebug GUMID:{gumid}] pure_translation: '{pure_translation}'", constants.LOG_LEVEL_DEBUG)
+                self._log(
+                    f"[OutgoingDebug GUMID:{gumid}] Translation ready; length={len(pure_translation)}.",
+                    constants.LOG_LEVEL_DEBUG,
+                )
 
                 if completed_msg_data_from_th.get("translation_provider") == "local":
                     # Local worker already restored every protected emoji/token.
@@ -2087,9 +2132,17 @@ class LocalTranslatorApp(QMainWindow):
                 else:
                     # Preserve Gemini's existing boundary-emoji reconstruction.
                     leading_emojis, core_text_val, trailing_emojis = utils.process_text_for_translation_state2(raw_original_text_from_user)
-                    self._log(f"[OutgoingDebug GUMID:{gumid}] leading_emojis: '{leading_emojis}', core_text_val: '{core_text_val}', trailing_emojis: '{trailing_emojis}'", constants.LOG_LEVEL_DEBUG)
+                    self._log(
+                        f"[OutgoingDebug GUMID:{gumid}] Emoji boundaries restored; "
+                        f"leading={len(leading_emojis)}, core_length={len(core_text_val)}, trailing={len(trailing_emojis)}.",
+                        constants.LOG_LEVEL_DEBUG,
+                    )
                     text_to_send_to_telegram_api = f"{leading_emojis}{pure_translation}{trailing_emojis}".strip()
-                self._log(f"[OutgoingDebug GUMID:{gumid}] text_to_send_to_telegram_api (intermediate): '{text_to_send_to_telegram_api}'", constants.LOG_LEVEL_DEBUG)
+                self._log(
+                    f"[OutgoingDebug GUMID:{gumid}] Outgoing payload prepared; "
+                    f"length={len(text_to_send_to_telegram_api)}.",
+                    constants.LOG_LEVEL_DEBUG,
+                )
                 ui_translation_display_text = pure_translation
 
             # Handle other error statuses from Python TranslationHandler for outgoing messages
@@ -2102,7 +2155,11 @@ class LocalTranslatorApp(QMainWindow):
 
         else: # Other directions (unlikely but for completeness)
             ui_translation_display_text = response_from_node if response_from_node else "[پاسخ نامشخص]"
-            self._log(f"[HandleComplete GUMID:{gumid}] Unknown or unhandled message direction: '{direction}'. Node response: '{response_from_node}'", constants.LOG_LEVEL_WARN)
+            self._log(
+                f"[HandleComplete GUMID:{gumid}] Unknown message direction={direction}; "
+                f"response_length={len(str(response_from_node or ''))}.",
+                constants.LOG_LEVEL_WARN,
+            )
 
 
         # --- Database Storage ---
@@ -2112,13 +2169,18 @@ class LocalTranslatorApp(QMainWindow):
                 # original_message should be the original user text itself, coming from original_payload_for_context or raw_original_text_from_user
                 "original_message": original_payload_for_context.get("message_text", raw_original_text_from_user),
                 "translated_message": ui_translation_display_text if ui_translation_display_text is not None else "",
-                "translation_timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
+                "translation_timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "translation_provider": provider,
             }
             # Ensure all necessary fields for upsert come from original_payload_for_context
             full_message_data_for_db = original_payload_for_context.copy()
             full_message_data_for_db.update(db_update_data)
             self.db_manager.upsert_message_data(full_message_data_for_db)
-            self._log(f"[HandleComplete GUMID:{gumid}] Message data (including UI translation/status) saved/updated in database. UI Text: '{ui_translation_display_text}'", constants.LOG_LEVEL_DB_ACTION)
+            self._log(
+                f"[HandleComplete GUMID:{gumid}] Message and provider metadata saved; "
+                f"UI_text_length={len(str(ui_translation_display_text or ''))}.",
+                constants.LOG_LEVEL_DB_ACTION,
+            )
 
         # --- Update UI ---
         if chat_id_msg == self.current_selected_chat_id and hasattr(self, 'message_area_widget') and hasattr(self.message_area_widget, 'update_message_translation_in_ui'):
@@ -2128,11 +2190,19 @@ class LocalTranslatorApp(QMainWindow):
         # --- Send message to Telegram (only for outgoing messages and if there's text to send) ---
         if direction == "outgoing_from_pyqt":
             if text_to_send_to_telegram_api and text_to_send_to_telegram_api.strip():
-                self._log(f"[HandleComplete GUMID:{gumid}] Sending to Telegram API: '{text_to_send_to_telegram_api[:70]}...'", constants.LOG_LEVEL_TELEGRAM_ACTION)
+                self._log(
+                f"[HandleComplete GUMID:{gumid}] Sending translated message to Telegram; "
+                f"payload_length={len(text_to_send_to_telegram_api)}.",
+                constants.LOG_LEVEL_TELEGRAM_ACTION,
+            )
                 # Assuming _send_message_via_telethon is an async method
                 asyncio.create_task(self._send_message_via_telethon(chat_id_msg, text_to_send_to_telegram_api, gumid))
             else:
-                self._log(f"[HandleComplete GUMID:{gumid}] No text to send to Telegram API for outgoing message (Status from TH: {status_from_handler}, Status from Node: {response_from_node}).", constants.LOG_LEVEL_INFO)
+                self._log(
+                f"[HandleComplete GUMID:{gumid}] No Telegram payload; "
+                f"handler_status={status_from_handler}; response_length={len(str(response_from_node or ''))}.",
+                constants.LOG_LEVEL_INFO,
+            )
                 # If the original user message was not empty but in the end there is nothing to send
                 # (e.g., it only had middle emojis) and translation failed due to timeout or error,
                 # show an error status in the UI for the sent message item.
@@ -2163,7 +2233,10 @@ class LocalTranslatorApp(QMainWindow):
     def _handle_translation_failed(self, gumid: str, error_message: str):
         # ... (کد این متد که قبلاً بررسی و ارائه شده بود، با همان منطق مدیریت خطا برای پیام‌های ورودی و خروجی) ...
         # ...
-        self._log(f"[HandleFail GUMID:{gumid}] ترجمه ناموفق. خطا: {error_message}", constants.LOG_LEVEL_ERROR)
+        self._log(
+            f"[HandleFail GUMID:{gumid}] ترجمه ناموفق؛ error_length={len(str(error_message or ''))}.",
+            constants.LOG_LEVEL_ERROR,
+        )
         ui_error_text = f"[خطا در ترجمه: {error_message[:100]}]"
         
         message_data_from_db = self.db_manager.get_message_data_by_gumid(gumid) if self.db_manager else None
@@ -2176,6 +2249,10 @@ class LocalTranslatorApp(QMainWindow):
 
         direction = message_data_from_db.get("direction", "unknown")
         chat_id_msg = str(message_data_from_db.get("chat_id"))
+        provider = getattr(self.translation_handler, "engine", self.translation_engine)
+        if provider not in {"gemini", "local"}:
+            provider = self.translation_engine
+        message_data_from_db["translation_provider"] = provider
 
         if direction == "outgoing_from_pyqt":
             self._log(f"[HandleFail GUMID:{gumid}] ترجمه پیام خروجی با خطا مواجه شد. پیام به تلگرام ارسال نخواهد شد.", constants.LOG_LEVEL_WARN)
@@ -2824,7 +2901,10 @@ class LocalTranslatorApp(QMainWindow):
             self._handle_send_failed_due_to_internal_error(local_gumid, "تلگرام متصل نیست"); return
         try:
             target_entity = await self.telegram_manager.client.get_entity(int(chat_id_str))
-            self._log(f"ارسال پیام تلگرام '{text_to_send[:70]}' به چت {chat_id_str} (GUMID محلی: {local_gumid})", constants.LOG_LEVEL_TELEGRAM_ACTION)
+            self._log(
+            f"ارسال پیام تلگرام آغاز شد؛ text_length={len(text_to_send)}؛ destination=[REDACTED]؛ GUMID={local_gumid}.",
+            constants.LOG_LEVEL_TELEGRAM_ACTION,
+        )
             sent_message = await self.telegram_manager.send_message(target_entity, text_to_send)
             if sent_message:
                 sent_msg_id, new_ts_iso = sent_message.id, sent_message.date.isoformat()
