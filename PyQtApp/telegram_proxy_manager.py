@@ -1246,11 +1246,14 @@ class TelegramProxyManager(QObject):
             if name not in fresh_source_names and name in previous_stats:
                 stats_to_store.append(dict(previous_stats[name]))
         if not proxies_by_source:
-            # Backward compatibility for older operation payloads and tests.
+            # Backward compatibility for older operation payloads that only
+            # returned a flat proxy list without per-source statistics.
             for endpoint in new_proxies:
                 if isinstance(endpoint, dict):
                     name = str(endpoint.get("source", "")).casefold()
                     proxies_by_source.setdefault(name, []).append(endpoint)
+            if not stats:
+                successful_sources.update(proxies_by_source)
 
         self._pool = merge_proxy_pools_fairly(
             self._pool,
