@@ -76,6 +76,21 @@ class LocalTranslationUtilsTests(unittest.TestCase):
         protected, tokens = protect_translation_tokens(source)
         self.assertEqual(restore_translation_tokens(protected, tokens), source)
 
+    def test_partial_user_supplied_marker_prefix_is_preserved_as_source_text(self):
+        source = "literal ZXQKEEP123abc and ZXQKEEP remain unchanged"
+        protected, tokens = protect_translation_tokens(source)
+        self.assertEqual(restore_translation_tokens(protected, tokens), source)
+
+    def test_marker_validation_rejects_injected_partial_marker_with_no_expected_tokens(self):
+        with self.assertRaises(ValueError):
+            restore_translation_tokens("model output ZXQKEEP0123456789ABCDEF000000QX", {})
+
+    def test_marker_validation_rejects_injected_unknown_prefix_alongside_valid_markers(self):
+        protected, tokens = protect_translation_tokens("Keep https://example.com")
+        unknown_partial = "ZXQKEEPFEDCBA9876543210000000QX"
+        with self.assertRaises(ValueError):
+            restore_translation_tokens(protected + " " + unknown_partial, tokens)
+
     def test_marker_validation_rejects_duplicate_marker(self):
         protected, tokens = protect_translation_tokens("See https://example.com and 42")
         marker = next(iter(tokens))
@@ -143,6 +158,50 @@ class LocalTranslationUtilsTests(unittest.TestCase):
                 2 * gib,
             )
 
+    def test_cgroup_v2_memory_uses_tightest_ancestor_when_leaf_is_unlimited(self):
+        gib = 1024 ** 3
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            parent = root / "tenant"
+            leaf = parent / "child"
+            leaf.mkdir(parents=True)
+            (leaf / "memory.max").write_text("max", encoding="ascii")
+            (leaf / "memory.current").write_text(str(gib), encoding="ascii")
+            (parent / "memory.max").write_text(str(8 * gib), encoding="ascii")
+            (parent / "memory.current").write_text(str(7 * gib), encoding="ascii")
+            proc = root / "proc-cgroup"
+            proc.write_text("0::/tenant/child\n", encoding="ascii")
+            self.assertEqual(
+                effective_available_memory_bytes(
+                    6 * gib,
+                    cgroup_root=str(root),
+                    proc_cgroup_path=str(proc),
+                ),
+                gib,
+            )
+
+    def test_cgroup_v1_memory_uses_parent_limit(self):
+        gib = 1024 ** 3
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            leaf = root / "memory" / "tenant" / "child"
+            parent = root / "memory" / "tenant"
+            leaf.mkdir(parents=True)
+            (leaf / "memory.limit_in_bytes").write_text(str(1 << 62), encoding="ascii")
+            (leaf / "memory.usage_in_bytes").write_text(str(gib), encoding="ascii")
+            (parent / "memory.limit_in_bytes").write_text(str(8 * gib), encoding="ascii")
+            (parent / "memory.usage_in_bytes").write_text(str(6 * gib), encoding="ascii")
+            proc = root / "proc-cgroup"
+            proc.write_text("6:memory:/tenant/child\n", encoding="ascii")
+            self.assertEqual(
+                effective_available_memory_bytes(
+                    5 * gib,
+                    cgroup_root=str(root),
+                    proc_cgroup_path=str(proc),
+                ),
+                2 * gib,
+            )
+
     def test_system_memory_is_used_when_no_cgroup_limit_is_available(self):
         gib = 1024 ** 3
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -185,6 +244,48 @@ class LocalTranslationUtilsTests(unittest.TestCase):
             (group / "cpu.max").write_text("250000 100000", encoding="ascii")
             proc = root / "proc-cgroup"
             proc.write_text("0::/tenant\n", encoding="ascii")
+            self.assertEqual(
+                detect_available_cpu_count(
+                    cpu_count=16,
+                    affinity_count=8,
+                    cgroup_root=str(root),
+                    proc_cgroup_path=str(proc),
+                ),
+                2,
+            )
+
+    def test_cgroup_v1_cpu_uses_parent_quota_when_leaf_is_unlimited(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            leaf = root / "cpu,cpuacct" / "tenant" / "child"
+            parent = root / "cpu,cpuacct" / "tenant"
+            leaf.mkdir(parents=True)
+            (leaf / "cpu.cfs_quota_us").write_text("-1", encoding="ascii")
+            (leaf / "cpu.cfs_period_us").write_text("100000", encoding="ascii")
+            (parent / "cpu.cfs_quota_us").write_text("150000", encoding="ascii")
+            (parent / "cpu.cfs_period_us").write_text("100000", encoding="ascii")
+            proc = root / "proc-cgroup"
+            proc.write_text("5:cpu,cpuacct:/tenant/child\n", encoding="ascii")
+            self.assertEqual(
+                detect_available_cpu_count(
+                    cpu_count=16,
+                    affinity_count=8,
+                    cgroup_root=str(root),
+                    proc_cgroup_path=str(proc),
+                ),
+                1,
+            )
+
+    def test_cgroup_v2_cpu_uses_parent_quota_when_leaf_is_unlimited(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            parent = root / "tenant"
+            leaf = parent / "child"
+            leaf.mkdir(parents=True)
+            (leaf / "cpu.max").write_text("max 100000", encoding="ascii")
+            (parent / "cpu.max").write_text("250000 100000", encoding="ascii")
+            proc = root / "proc-cgroup"
+            proc.write_text("0::/tenant/child\n", encoding="ascii")
             self.assertEqual(
                 detect_available_cpu_count(
                     cpu_count=16,
