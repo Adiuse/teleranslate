@@ -127,7 +127,7 @@ class LocalTranslationUtilsTests(unittest.TestCase):
     def test_cgroup_v1_cpu_quota_caps_affinity_and_host_cpu_count(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            group = root / "cpu" / "tenant"
+            group = root / "cpu,cpuacct" / "tenant"
             group.mkdir(parents=True)
             (group / "cpu.cfs_quota_us").write_text("150000", encoding="ascii")
             (group / "cpu.cfs_period_us").write_text("100000", encoding="ascii")
