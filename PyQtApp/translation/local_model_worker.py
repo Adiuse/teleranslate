@@ -81,6 +81,8 @@ class LocalModelWorker(QObject):
                 and path.stat().st_size == constants.LOCAL_MODEL_EXPECTED_SIZE
                 and self._sha256_file(path, self._stop_event) == constants.LOCAL_MODEL_SHA256
             )
+        except InterruptedError:
+            raise
         except OSError:
             return False
 
