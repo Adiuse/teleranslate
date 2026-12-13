@@ -1,5 +1,6 @@
 import socket
 import sys
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -13,6 +14,7 @@ from PyQtApp.telegram_proxy_manager import (
     ProxyEndpointError,
     build_telethon_proxy_config,
     resolve_proxy_host,
+    _fetch_source,
 )
 
 
@@ -137,6 +139,83 @@ user:pass@host.example:1080
                 proxy = build_telethon_proxy_config("socks5", "proxy.example", 1080)
         self.assertEqual(proxy[1], "1.1.1.1")
         self.assertNotEqual(proxy[1], "proxy.example")
+
+    def test_empty_source_is_not_treated_as_successful_refresh(self):
+        source = {
+            "name": "unit-test",
+            "protocol": "socks5",
+            "url": "https://raw.githubusercontent.com/test/test/main/proxies.txt",
+            "enabled": True,
+        }
+
+        class EmptyResponse:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def read(self, size=-1): return b""
+
+        class FakeOpener:
+            def open(self, request, timeout): return EmptyResponse()
+
+        with patch("PyQtApp.telegram_proxy_manager.urllib.request.build_opener", return_value=FakeOpener()):
+            result = _fetch_source(source)
+
+        self.assertEqual(result[1], [])
+        self.assertEqual(result[2], 0)
+        self.assertEqual(result[3], 0)
+        self.assertIn("no proxy records", result[4])
+
+    def test_source_with_only_invalid_records_is_not_treated_as_successful_refresh(self):
+        source = {
+            "name": "unit-test",
+            "protocol": "socks5",
+            "url": "https://raw.githubusercontent.com/test/test/main/proxies.txt",
+            "enabled": True,
+        }
+
+        class InvalidResponse:
+            def __init__(self): self.sent = False
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def read(self, size=-1):
+                if self.sent: return b""
+                self.sent = True
+                return b"not-a-proxy\n"
+
+        class FakeOpener:
+            def open(self, request, timeout): return InvalidResponse()
+
+        with patch("PyQtApp.telegram_proxy_manager.urllib.request.build_opener", return_value=FakeOpener()):
+            result = _fetch_source(source)
+
+        self.assertEqual(result[1], [])
+        self.assertEqual(result[2], 1)
+        self.assertEqual(result[3], 1)
+        self.assertIn("no valid proxy endpoints", result[4])
+
+    def test_source_read_stops_cooperatively_when_cancelled(self):
+        source = {
+            "name": "unit-test",
+            "protocol": "socks5",
+            "url": "https://raw.githubusercontent.com/test/test/main/proxies.txt",
+            "enabled": True,
+        }
+        cancel_event = threading.Event()
+
+        class CancellingResponse:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def read(self, size=-1):
+                cancel_event.set()
+                return b"8.8.8.8:1080\n"
+
+        class FakeOpener:
+            def open(self, request, timeout): return CancellingResponse()
+
+        with patch("PyQtApp.telegram_proxy_manager.urllib.request.build_opener", return_value=FakeOpener()):
+            result = _fetch_source(source, cancel_event)
+
+        self.assertEqual(result[1], [])
+        self.assertEqual(result[4], "cancelled")
 
     def test_invalid_host_and_empty_lines_are_ignored(self):
         source = {"name": "invalid", "protocol": "socks5"}
