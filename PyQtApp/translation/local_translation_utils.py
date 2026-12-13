@@ -186,16 +186,30 @@ def restore_translation_tokens(
     if any(not isinstance(marker, str) or not _MARKER_RE.fullmatch(marker) for marker in expected):
         raise ValueError("ساختار داخلی Marker محافظت‌شده معتبر نیست.")
 
+    prefixes = {marker[:-9] for marker in expected}
+
     # The reserved namespace must never appear in model output except as
     # one of this request's exact expected markers. This also catches malformed
     # or partial markers, including when the source had no protected tokens.
     for occurrence in re.finditer("ZXQKEEP", translated_text):
-        if not any(
-            translated_text.startswith(marker, occurrence.start())
-            for marker in expected
-        ):
+        position = occurrence.start()
+        matching_prefix = next(
+            (
+                prefix for prefix in prefixes
+                if translated_text.startswith(prefix, position)
+            ),
+            None,
+        )
+        if matching_prefix is None:
             raise ValueError(
                 "مدل Marker ناشناخته یا ناقصی تولید کرده است؛ خروجی برای حفظ یکپارچگی رد شد."
+            )
+        candidate = translated_text[
+            position:position + len(matching_prefix) + 9
+        ]
+        if candidate not in expected:
+            raise ValueError(
+                "ساختار یک Marker در خروجی مدل تغییر کرده است؛ خروجی رد شد."
             )
 
     # Reject markers invented by the model, including valid-looking markers from
@@ -211,7 +225,6 @@ def restore_translation_tokens(
 
     # Catch partially edited markers (for example a nonce followed by spaces or
     # a changed suffix) that would not match the complete marker expression.
-    prefixes = {marker[:-9] for marker in expected}
     for prefix in prefixes:
         occurrences = [
             match.start()
