@@ -96,6 +96,8 @@ class LocalModelWorker(QObject):
             pass
 
     def _download_model(self) -> str:
+        if self._stop_event.is_set():
+            raise InterruptedError("دانلود مدل پیش از شروع به درخواست توقف لغو شد.")
         model_dir = Path(self.model_dir).expanduser()
         model_dir.mkdir(parents=True, exist_ok=True)
 
@@ -141,6 +143,8 @@ class LocalModelWorker(QObject):
             headers["Range"] = f"bytes={existing_size}-"
             headers["If-Range"] = saved_etag
 
+        if self._stop_event.is_set():
+            raise InterruptedError("دانلود مدل پیش از اتصال به سرور لغو شد.")
         request = Request(url, headers=headers)
         self.status_update.emit(
             "در حال دانلود مدل Hy-MT3 (حدود ۱٫۳۵ گیگابایت؛ دانلود ناقص قابل ادامه است)..."
