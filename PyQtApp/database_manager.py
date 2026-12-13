@@ -465,10 +465,10 @@ class DatabaseManager:
         
         result_rowcount = self.execute_query(query, params, commit=True)
         if result_rowcount is not None:
-            self._log(f"اطلاعات چت {chat_id} ('{title}') در DB ذخیره/آپدیت شد (بدون تغییر unread_count در بخش آپدیت).", constants.LOG_LEVEL_DB_ACTION)
+            self._log("اطلاعات چت در DB ذخیره/آپدیت شد؛ عنوان و شناسه در Log ثبت نشدند.", constants.LOG_LEVEL_DB_ACTION)
             return True
         else:
-            self._log(f"خطا در ذخیره/آپدیت اطلاعات چت {chat_id} ('{title}') در DB.", constants.LOG_LEVEL_DB_ERROR)
+            self._log("خطا در ذخیره/آپدیت اطلاعات چت در DB؛ عنوان و شناسه مخفی هستند.", constants.LOG_LEVEL_DB_ERROR)
             return False
 
     def increment_chat_unread_count(self, chat_id: str) -> int | None:
