@@ -22,15 +22,21 @@ _PROXY_CREDENTIALS = re.compile(
     r"(?i)\b(socks[45]?|https?)://[^/@\s:]+:[^/@\s]+@"
 )
 _TELEGRAM_BOT_TOKEN = re.compile(r"\b\d{5,}:[A-Za-z0-9_-]{20,}\b")
+_IDENTIFIER = re.compile(r"(?i)\b(?:chat|user|entity|message)[ _-]?id\s*[:= ]\s*-?\d{3,}")
+_PERSIAN_CHAT = re.compile(r"چت\s+(?:'[^']*'|\"[^\"]*\"|-?\d{3,})")
+_TELEGRAM_USERNAME = re.compile(r"(?<!\w)@[A-Za-z0-9_]{5,}")
 
 
 def sanitize_log_message(message: object) -> str:
-    """Redact common credentials and cap pathological log payloads."""
+    """Redact credentials, Telegram identifiers and usernames from application logs."""
     text = str(message)
     text = _SECRET_ASSIGNMENT.sub(lambda match: f"{match.group(1)}{match.group(2)}[REDACTED]", text)
     text = _BEARER.sub("Bearer [REDACTED]", text)
     text = _PROXY_CREDENTIALS.sub(lambda match: f"{match.group(1)}://[REDACTED]@", text)
     text = _TELEGRAM_BOT_TOKEN.sub("[REDACTED_BOT_TOKEN]", text)
+    text = _IDENTIFIER.sub("[REDACTED_ID]", text)
+    text = _PERSIAN_CHAT.sub("چت [REDACTED]", text)
+    text = _TELEGRAM_USERNAME.sub("@[REDACTED]", text)
     if len(text) > 4000:
         text = text[:4000] + "…[truncated]"
     return text
