@@ -1,0 +1,41 @@
+import unittest
+
+from PyQtApp.log_sanitizer import sanitize_log_message
+
+
+class SensitiveLogRedactionTests(unittest.TestCase):
+    def test_redacts_api_hash_password_phone_and_session_values(self):
+        message = (
+            "api_hash=abcdef password:secret phone_number=+49123456789 "
+            "session_name=/home/user/private.session"
+        )
+        redacted = sanitize_log_message(message)
+        for secret in ("abcdef", "secret", "+49123456789", "/home/user/private.session"):
+            self.assertNotIn(secret, redacted)
+        self.assertIn("[REDACTED]", redacted)
+
+    def test_redacts_bearer_bot_and_proxy_credentials(self):
+        message = (
+            "Authorization: Bearer abcdef.123456 "
+            "bot=123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef "
+            "proxy=socks5://user:pass@proxy.example:1080"
+        )
+        redacted = sanitize_log_message(message)
+        for secret in ("abcdef.123456", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef", "user:pass"):
+            self.assertNotIn(secret, redacted)
+
+    def test_redacts_chat_ids_usernames_and_persian_chat_labels(self):
+        message = "چت فعال 123456789 selected; user_id=998877; @private_user"
+        redacted = sanitize_log_message(message)
+        self.assertNotIn("123456789", redacted)
+        self.assertNotIn("998877", redacted)
+        self.assertNotIn("@private_user", redacted)
+
+    def test_caps_unbounded_log_payloads(self):
+        redacted = sanitize_log_message("x" * 5000)
+        self.assertLessEqual(len(redacted), 4020)
+        self.assertIn("[truncated]", redacted)
+
+
+if __name__ == "__main__":
+    unittest.main()
