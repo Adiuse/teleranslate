@@ -164,9 +164,10 @@ def protect_translation_tokens(source_text: str) -> tuple[str, dict[str, str]]:
 
     protected_text = _PROTECTED_TEXT_PATTERN.sub(replace_match, source_text)
     protected_text = _FORMATTING_PATTERN.sub(replace_match, protected_text)
-    protected_text = _NUMBER_PATTERN.sub(replace_match, protected_text)
     protected_text = _LINE_BREAK_PATTERN.sub(replace_match, protected_text)
+    # Emoji/keycap sequences must be captured before the general number matcher.
     protected_text = _EMOJI_PATTERN.sub(replace_match, protected_text)
+    protected_text = _NUMBER_PATTERN.sub(replace_match, protected_text)
     return protected_text, protected
 
 
