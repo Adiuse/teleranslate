@@ -1,4 +1,6 @@
+import tempfile
 import unittest
+from pathlib import Path
 
 from PyQtApp.translation.local_translation_utils import (
     build_translation_prompt,
@@ -6,6 +8,8 @@ from PyQtApp.translation.local_translation_utils import (
     language_name,
     resolve_cpu_threads,
     select_runtime_profile,
+    effective_available_memory_bytes,
+    detect_available_cpu_count,
     is_persian_language_code,
     is_simplified_chinese_language_code,
     protect_translation_tokens,
@@ -66,6 +70,91 @@ class LocalTranslationUtilsTests(unittest.TestCase):
         marker = next(iter(tokens))
         with self.assertRaises(ValueError):
             restore_translation_tokens(protected.replace(marker, ""), tokens)
+
+    def test_marker_validation_rejects_duplicate_marker(self):
+        protected, tokens = protect_translation_tokens("See https://example.com and 42")
+        marker = next(iter(tokens))
+        with self.assertRaises(ValueError):
+            restore_translation_tokens(protected + marker, tokens)
+
+    def test_marker_validation_rejects_unknown_marker(self):
+        protected, tokens = protect_translation_tokens("See https://example.com")
+        unknown = "ZXQKEEP0123456789ABCDEF000000QXZ"
+        with self.assertRaises(ValueError):
+            restore_translation_tokens(protected + " " + unknown, tokens)
+
+    def test_marker_validation_rejects_partially_modified_marker(self):
+        protected, tokens = protect_translation_tokens("See https://example.com")
+        marker = next(iter(tokens))
+        modified = marker[:-3] + "BAD"
+        with self.assertRaises(ValueError):
+            restore_translation_tokens(protected.replace(marker, modified), tokens)
+
+    def test_marker_validation_rejects_unknown_marker_when_no_tokens_expected(self):
+        with self.assertRaises(ValueError):
+            restore_translation_tokens("ZXQKEEP0123456789ABCDEF000000QXZ", {})
+
+    def test_complex_emoji_graphemes_round_trip_without_splitting(self):
+        source = "👩🏽‍💻 👨‍👩‍👧‍👦 🇮🇷 1️⃣ ❤️ 🏳️‍🌈"
+        protected, tokens = protect_translation_tokens(source)
+        self.assertEqual(len(tokens), 6)
+        self.assertEqual(restore_translation_tokens(protected, tokens), source)
+
+    def test_cgroup_v2_memory_limit_caps_host_available_memory(self):
+        gib = 1024 ** 3
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            group = root / "tenant"
+            group.mkdir()
+            (group / "memory.max").write_text(str(8 * gib), encoding="ascii")
+            (group / "memory.current").write_text(str(7 * gib), encoding="ascii")
+            proc = root / "proc-cgroup"
+            proc.write_text("0::/tenant\n", encoding="ascii")
+            self.assertEqual(
+                effective_available_memory_bytes(
+                    6 * gib,
+                    cgroup_root=str(root),
+                    proc_cgroup_path=str(proc),
+                ),
+                1 * gib,
+            )
+
+    def test_cgroup_v1_cpu_quota_caps_affinity_and_host_cpu_count(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            group = root / "cpu" / "tenant"
+            group.mkdir(parents=True)
+            (group / "cpu.cfs_quota_us").write_text("150000", encoding="ascii")
+            (group / "cpu.cfs_period_us").write_text("100000", encoding="ascii")
+            proc = root / "proc-cgroup"
+            proc.write_text("5:cpu,cpuacct:/tenant\n", encoding="ascii")
+            self.assertEqual(
+                detect_available_cpu_count(
+                    cpu_count=16,
+                    affinity_count=8,
+                    cgroup_root=str(root),
+                    proc_cgroup_path=str(proc),
+                ),
+                1,
+            )
+
+    def test_cgroup_v2_cpu_quota_is_respected(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            group = root / "tenant"
+            group.mkdir()
+            (group / "cpu.max").write_text("250000 100000", encoding="ascii")
+            proc = root / "proc-cgroup"
+            proc.write_text("0::/tenant\n", encoding="ascii")
+            self.assertEqual(
+                detect_available_cpu_count(
+                    cpu_count=16,
+                    affinity_count=8,
+                    cgroup_root=str(root),
+                    proc_cgroup_path=str(proc),
+                ),
+                2,
+            )
 
     def test_simplified_chinese_language_names(self):
         self.assertEqual(language_name("zh"), "Simplified Chinese")
