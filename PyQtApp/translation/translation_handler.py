@@ -598,9 +598,18 @@ class TranslationHandler(QObject):
             raw_original_text_for_db = preserved_data.get('raw_original_text', '[متن اصلی خام یافت نشد در preserved_data]')
             original_message_payload = preserved_data.get('original_message_payload', {})
 
+        provider = response_data.get("provider") or (
+            "local" if response_data.get("status") == "success_from_local_model" else "gemini"
+        )
         translated_text_from_node = response_data.get("translated_message", "")
-        final_translated_text_with_emojis_and_prefix = leading_emojis + translated_text_from_node + trailing_emojis
-        
+        if provider == "local":
+            # The local worker has already restored every protected token and emoji.
+            final_translated_text_with_emojis_and_prefix = translated_text_from_node
+        else:
+            final_translated_text_with_emojis_and_prefix = (
+                leading_emojis + translated_text_from_node + trailing_emojis
+            )
+
         # --- تغییر: اعمال حذف کاراکترهای فارسی برای پیام‌های خروجی ---
         path_key_of_request = original_request_data.get("path_key", "")
         is_outgoing_message = "OUTGOING" in path_key_of_request.upper()
@@ -629,9 +638,6 @@ class TranslationHandler(QObject):
             self._log(f"WARN: original_message_payload for GUMID {gumid} is empty. Using minimal data.", constants.LOG_LEVEL_WARN)
             original_message_payload = {"gumid": gumid}
 
-        provider = response_data.get("provider") or (
-            "local" if response_data.get("status") == "success_from_local_model" else "gemini"
-        )
         completed_data_for_main_app = original_message_payload.copy()
         completed_data_for_main_app.update({
             "gumid": gumid,
@@ -697,24 +703,39 @@ class TranslationHandler(QObject):
 
         prefixed_text = message_data_from_main_app.get('message_text_for_translator', "")
         raw_original = message_data_from_main_app.get('raw_original_text_with_all_emojis', "")
-        
-        if not prefixed_text.strip(): 
-            self._log(f"[AddItem GUMID:{gumid}] Prefixed text empty. No translation needed.", constants.LOG_LEVEL_INFO); self._emit_queue_status(); return
 
-        leading, core_node, trailing = process_text_for_translation_state2(prefixed_text)
-        
-        # START OF DIAGNOSTIC MODIFICATION
-        self._log(f"[DIAGNOSTIC] GUMID:{gumid} - Core text after processing (Length: {len(core_node)}): '{core_node}'", constants.LOG_LEVEL_WARN)
-        # END OF DIAGNOSTIC MODIFICATION
+        if self.engine == "local":
+            # The raw user payload is authoritative for Local; never pass an
+            # internal Gemini instruction prefix or strip emoji before token protection.
+            source_text = raw_original
+            if not source_text.strip():
+                self._emit_queue_status()
+                return
+            _, text_without_emojis, _ = process_text_for_translation_state2(source_text)
+            leading, trailing = "", ""
+            core_node = source_text
+            has_translatable_core = bool(text_without_emojis.strip())
+        else:
+            # Preserve Gemini's established prefixed-text and state-2 emoji path.
+            source_text = prefixed_text
+            if not source_text.strip():
+                self._emit_queue_status()
+                return
+            leading, core_node, trailing = process_text_for_translation_state2(source_text)
+            has_translatable_core = bool(core_node.strip())
 
+        self._log(
+            f"[AddItem GUMID:{gumid}] Provider source length={len(core_node)}",
+            constants.LOG_LEVEL_DEBUG,
+        )
         self._preserved_data_map[gumid] = {
             'leading_emojis': leading,
             'trailing_emojis': trailing,
             'raw_original_text': raw_original,
-            'original_message_payload': message_data_from_main_app.get('original_message_payload', message_data_from_main_app.copy()) 
+            'original_message_payload': message_data_from_main_app.get('original_message_payload', message_data_from_main_app.copy())
         }
 
-        if not core_node.strip():
+        if not has_translatable_core:
             self._log(f"[AddItem GUMID:{gumid}] No core text after emoji/prefix processing. Emitting as completed.", constants.LOG_LEVEL_INFO)
             preserved = self._preserved_data_map.pop(gumid)
             final_text_without_translation = preserved['raw_original_text']
