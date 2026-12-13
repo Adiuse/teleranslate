@@ -24,10 +24,21 @@ class FakeFloodWaitError(errors.RPCError):
         super().__init__(None, "FLOOD_WAIT_60")
 
 
+class FakePhoneNumberInvalidError(errors.RPCError):
+    def __init__(self):
+        super().__init__(None, "PHONE_NUMBER_INVALID")
+
+
+class FakePhoneCodeExpiredError(errors.RPCError):
+    def __init__(self):
+        super().__init__(None, "PHONE_CODE_EXPIRED")
+
+
 class FakeClient:
-    def __init__(self, connect_error=None, request_error=None):
+    def __init__(self, connect_error=None, request_error=None, sign_in_error=None):
         self.connect_error = connect_error
         self.request_error = request_error
+        self.sign_in_error = sign_in_error
         self.connected = False
 
     async def connect(self):
@@ -44,6 +55,10 @@ class FakeClient:
     async def send_code_request(self, phone_number):
         if self.request_error:
             raise self.request_error
+
+    async def sign_in(self, **kwargs):
+        if self.sign_in_error:
+            raise self.sign_in_error
 
     async def get_me(self):
         return None
@@ -87,6 +102,25 @@ class TelegramManagerErrorClassificationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(TelegramRPCError) as caught:
             await manager.connect()
         self.assertNotIsInstance(caught.exception, ProxyError)
+
+    async def test_invalid_phone_rpc_during_send_code_is_authentication_error(self):
+        with patch.object(errors, "PhoneNumberInvalidError", FakePhoneNumberInvalidError, create=True):
+            manager = self.make_manager(
+                FakeClient(request_error=FakePhoneNumberInvalidError())
+            )
+            with self.assertRaises(AuthenticationError):
+                await manager.connect()
+
+    async def test_expired_phone_code_rpc_is_authentication_error(self):
+        async def provide_code():
+            return "12345"
+
+        with patch.object(errors, "PhoneCodeExpiredError", FakePhoneCodeExpiredError, create=True):
+            manager = self.make_manager(
+                FakeClient(sign_in_error=FakePhoneCodeExpiredError())
+            )
+            with self.assertRaises(AuthenticationError):
+                await manager.connect(phone_code_callback=provide_code)
 
     async def test_missing_auth_callback_is_authentication_error(self):
         manager = self.make_manager(FakeClient())
