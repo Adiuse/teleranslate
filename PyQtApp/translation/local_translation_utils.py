@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import re
+import secrets
+from pathlib import Path
 
 
 LANGUAGE_NAMES = {
@@ -127,30 +130,37 @@ _NUMBER_PATTERN = re.compile(
     r"(?<![A-Za-z0-9_])\d+(?:[.,:/-]\d+)*(?![A-Za-z0-9_])"
 )
 _LINE_BREAK_PATTERN = re.compile(r"\r\n|\r|\n")
+_EMOJI_BASE = r"[\\U0001F300-\\U0001FAFF\\u2600-\\u27BF]"
+_EMOJI_COMPONENT = rf"{_EMOJI_BASE}(?:\\uFE0F|\\uFE0E)?[\\U0001F3FB-\\U0001F3FF]?"
 _EMOJI_PATTERN = re.compile(
     r"(?:"
-    r"[\U0001F1E6-\U0001F1FF]{2}"
-    r"|[\U0001F300-\U0001FAFF](?:\uFE0F|\uFE0E)?"
-    r"(?:\u200D[\U0001F300-\U0001FAFF\u2600-\u27BF](?:\uFE0F|\uFE0E)?)*"
-    r"|[\u2600-\u27BF](?:\uFE0F|\uFE0E)?"
-    r"|[0-9#*]\uFE0F?\u20E3"
-    r")(?:[\U0001F3FB-\U0001F3FF])?"
+    r"[\\U0001F1E6-\\U0001F1FF]{2}"
+    r"|[0-9#*]\\uFE0F?\\u20E3"
+    r"|\\U0001F3F4[\\U000E0020-\\U000E007E]+\\U000E007F"
+    rf"|{_EMOJI_COMPONENT}(?:\\u200D{_EMOJI_COMPONENT})*"
+    r")"
 )
+_MARKER_PREFIX_RE = re.compile(r"ZXQKEEP[0-9A-F]{16}")
+_MARKER_RE = re.compile(r"ZXQKEEP[0-9A-F]{16}\\d{6}QXZ")
+
 
 
 def protect_translation_tokens(source_text: str) -> tuple[str, dict[str, str]]:
-    """Replace formatting-sensitive spans with unique opaque markers."""
+    """Replace formatting-sensitive spans with per-request, collision-resistant markers."""
     if not source_text:
         return source_text, {}
 
-    marker_prefix = "ZXQKEEP"
+    marker_prefix = f"ZXQKEEP{secrets.token_hex(8).upper()}"
     while marker_prefix in source_text:
-        marker_prefix = "Z" + marker_prefix
+        marker_prefix = f"ZXQKEEP{secrets.token_hex(8).upper()}"
 
     protected: dict[str, str] = {}
 
     def replace_match(match: re.Match[str]) -> str:
-        marker = f"{marker_prefix}{len(protected):04d}QXZ"
+        index = len(protected)
+        if index > 999999:
+            raise ValueError("تعداد بخش‌های محافظت‌شده متن بیش از حد مجاز است.")
+        marker = f"{marker_prefix}{index:06d}QXZ"
         protected[marker] = match.group(0)
         return marker
 
@@ -166,15 +176,232 @@ def restore_translation_tokens(
     translated_text: str,
     protected_tokens: dict[str, str],
 ) -> str:
-    """Restore protected spans, rejecting missing or duplicated markers."""
+    """Validate the complete marker set before restoring any protected source spans."""
+    if not isinstance(translated_text, str):
+        raise TypeError("خروجی مدل برای بازیابی Markerها باید متن باشد.")
+    if not isinstance(protected_tokens, dict):
+        raise TypeError("جدول Markerهای محافظت‌شده معتبر نیست.")
+
+    expected = set(protected_tokens)
+    if any(not isinstance(marker, str) or not _MARKER_RE.fullmatch(marker) for marker in expected):
+        raise ValueError("ساختار داخلی Marker محافظت‌شده معتبر نیست.")
+
+    # Reject markers invented by the model, including valid-looking markers from
+    # another request. A random per-request nonce prevents source-text collisions.
+    found_markers = _MARKER_RE.findall(translated_text)
+    if set(found_markers) - expected:
+        raise ValueError("مدل Marker ناشناخته‌ای تولید کرده است؛ خروجی برای حفظ یکپارچگی رد شد.")
+    if len(found_markers) != len(expected) or set(found_markers) != expected:
+        raise ValueError(
+            "مدل یک یا چند Marker را حذف، تکرار یا تغییر داده است؛ "
+            "خروجی برای جلوگیری از خراب‌شدن پیام رد شد."
+        )
+
+    # Catch partially edited markers (for example a nonce followed by spaces or
+    # a changed suffix) that would not match the complete marker expression.
+    prefixes = {marker[:-9] for marker in expected}
+    for prefix in prefixes:
+        occurrences = [
+            match.start()
+            for match in re.finditer(re.escape(prefix), translated_text)
+        ]
+        expected_for_prefix = {
+            marker for marker in expected if marker.startswith(prefix)
+        }
+        if len(occurrences) != len(expected_for_prefix):
+            raise ValueError("یک Marker ناقص یا دست‌کاری‌شده در خروجی مدل شناسایی شد.")
+        for position in occurrences:
+            candidate = translated_text[position:position + len(prefix) + 9]
+            if candidate not in expected_for_prefix:
+                raise ValueError("ساختار یک Marker در خروجی مدل تغییر کرده است.")
+
+    # Restore only after every marker has passed integrity validation.
     for marker, original in protected_tokens.items():
-        if translated_text.count(marker) != 1:
-            raise ValueError(
-                "مدل یکی از بخش‌های محافظت‌شده متن (لینک، کد، عدد، قالب‌بندی یا ایموجی) "
-                "را حذف یا تغییر داده است؛ خروجی برای جلوگیری از خراب‌شدن پیام رد شد."
-            )
         translated_text = translated_text.replace(marker, original, 1)
     return translated_text
+
+
+def _read_cgroup_file(path: Path) -> str:
+    try:
+        return path.read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError):
+        return ""
+
+
+def _cgroup_file_candidates(
+    cgroup_root: str,
+    proc_cgroup_path: str,
+    controller: str,
+    filename: str,
+) -> list[Path]:
+    root = Path(cgroup_root)
+    candidates: list[Path] = []
+    try:
+        lines = Path(proc_cgroup_path).read_text(encoding="ascii").splitlines()
+    except (OSError, UnicodeError):
+        lines = []
+
+    for line in lines:
+        parts = line.split(":", 2)
+        if len(parts) != 3:
+            continue
+        _, controllers, group_path = parts
+        relative = group_path.lstrip("/")
+        if not controllers:
+            candidates.append(root / relative / filename)
+        elif controller in controllers.split(","):
+            candidates.extend((
+                root / controller / relative / filename,
+                root / relative / filename,
+                root / f"{controller},{controller}acct" / relative / filename,
+            ))
+
+    if controller == "memory":
+        candidates.extend((root / "memory.max", root / "memory" / "memory.limit_in_bytes"))
+    elif controller == "cpu":
+        candidates.extend((root / "cpu.max", root / "cpu" / "cpu.cfs_quota_us"))
+    candidates.append(root / filename)
+
+    unique: list[Path] = []
+    seen = set()
+    for candidate in candidates:
+        key = str(candidate)
+        if key not in seen:
+            seen.add(key)
+            unique.append(candidate)
+    return unique
+
+
+def effective_available_memory_bytes(
+    system_available_bytes: int,
+    *,
+    cgroup_root: str = "/sys/fs/cgroup",
+    proc_cgroup_path: str = "/proc/self/cgroup",
+) -> int:
+    """Return the lower of host-available RAM and the current cgroup memory headroom."""
+    system_available = max(0, int(system_available_bytes))
+    root = Path(cgroup_root)
+    try:
+        lines = Path(proc_cgroup_path).read_text(encoding="ascii").splitlines()
+    except (OSError, UnicodeError):
+        lines = []
+
+    memory_limit = None
+    memory_usage = None
+    for line in lines:
+        parts = line.split(":", 2)
+        if len(parts) != 3:
+            continue
+        _, controllers, group_path = parts
+        relative = group_path.lstrip("/")
+        if not controllers:
+            base = root / relative
+            limit_text = _read_cgroup_file(base / "memory.max")
+            usage_text = _read_cgroup_file(base / "memory.current")
+            if limit_text and limit_text != "max":
+                try:
+                    memory_limit = int(limit_text)
+                    memory_usage = int(usage_text) if usage_text else 0
+                    break
+                except ValueError:
+                    pass
+        elif "memory" in controllers.split(","):
+            bases = (root / "memory" / relative, root / relative)
+            for base in bases:
+                limit_text = _read_cgroup_file(base / "memory.limit_in_bytes")
+                usage_text = _read_cgroup_file(base / "memory.usage_in_bytes")
+                try:
+                    limit_value = int(limit_text)
+                    if 0 < limit_value < (1 << 60):
+                        memory_limit = limit_value
+                        memory_usage = int(usage_text) if usage_text else 0
+                        break
+                except ValueError:
+                    continue
+            if memory_limit is not None:
+                break
+
+    if memory_limit is None:
+        # Root-only fallback for cgroup v2 environments with a non-standard
+        # /proc/self/cgroup layout.
+        limit_text = _read_cgroup_file(root / "memory.max")
+        usage_text = _read_cgroup_file(root / "memory.current")
+        if limit_text and limit_text != "max":
+            try:
+                memory_limit = int(limit_text)
+                memory_usage = int(usage_text) if usage_text else 0
+            except ValueError:
+                memory_limit = None
+
+    if memory_limit is None:
+        return system_available
+    cgroup_available = max(0, memory_limit - max(0, memory_usage or 0))
+    return min(system_available, cgroup_available)
+
+
+def detect_available_cpu_count(
+    *,
+    cpu_count: int | None = None,
+    affinity_count: int | None = None,
+    cgroup_root: str = "/sys/fs/cgroup",
+    proc_cgroup_path: str = "/proc/self/cgroup",
+) -> int:
+    """Respect CPU affinity and cgroup quotas instead of relying only on host CPU count."""
+    logical_cpus = max(1, int(cpu_count or os.cpu_count() or 1))
+    if affinity_count is None:
+        try:
+            affinity_count = len(os.sched_getaffinity(0))
+        except (AttributeError, OSError):
+            affinity_count = logical_cpus
+    effective = min(logical_cpus, max(1, int(affinity_count or 1)))
+
+    root = Path(cgroup_root)
+    try:
+        lines = Path(proc_cgroup_path).read_text(encoding="ascii").splitlines()
+    except (OSError, UnicodeError):
+        lines = []
+
+    quota = None
+    period = None
+    for line in lines:
+        parts = line.split(":", 2)
+        if len(parts) != 3:
+            continue
+        _, controllers, group_path = parts
+        relative = group_path.lstrip("/")
+        if not controllers:
+            values = _read_cgroup_file(root / relative / "cpu.max").split()
+            if len(values) == 2 and values[0] != "max":
+                try:
+                    quota, period = int(values[0]), int(values[1])
+                    break
+                except ValueError:
+                    pass
+        elif "cpu" in controllers.split(","):
+            base_candidates = (root / "cpu" / relative, root / relative)
+            for base in base_candidates:
+                try:
+                    quota = int(_read_cgroup_file(base / "cpu.cfs_quota_us"))
+                    period = int(_read_cgroup_file(base / "cpu.cfs_period_us"))
+                    if quota > 0 and period > 0:
+                        break
+                except ValueError:
+                    quota = period = None
+            if quota and period:
+                break
+
+    if quota is None or period is None:
+        values = _read_cgroup_file(root / "cpu.max").split()
+        if len(values) == 2 and values[0] != "max":
+            try:
+                quota, period = int(values[0]), int(values[1])
+            except ValueError:
+                quota = period = None
+
+    if quota is not None and period and quota > 0 and period > 0:
+        quota_cpus = max(1, quota // period)
+        effective = min(effective, quota_cpus)
+    return max(1, effective)
 
 
 def calculate_max_new_tokens(
@@ -198,7 +425,7 @@ def calculate_max_new_tokens(
 
 def resolve_cpu_threads(requested_threads: int = 0, cpu_count: int | None = None) -> int:
     """Choose a conservative CPU thread count; zero means automatic."""
-    logical_cpus = max(1, int(cpu_count or 0) or 1)
+    logical_cpus = detect_available_cpu_count() if cpu_count is None else max(1, int(cpu_count or 1))
     if requested_threads > 0:
         return max(1, min(int(requested_threads), logical_cpus))
     return max(1, min(8, logical_cpus // 2 or 1))
