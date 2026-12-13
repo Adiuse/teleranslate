@@ -229,7 +229,9 @@ class TelegramManager:
                 except asyncio.CancelledError:
                     raise
                 except Exception as error:
-                    raise AuthenticationError(f"Failed to get phone code from user: {error}") from error
+                    raise AuthenticationError(
+                        f"Failed to get phone code from user: {type(error).__name__}"
+                    ) from error
                 if not phone_code:
                     raise AuthenticationError("Phone code not provided by user.")
                 try:
@@ -242,7 +244,9 @@ class TelegramManager:
                     except asyncio.CancelledError:
                         raise
                     except Exception as error:
-                        raise AuthenticationError(f"Failed to get 2FA password from user: {error}") from error
+                        raise AuthenticationError(
+                            f"Failed to get 2FA password from user: {type(error).__name__}"
+                        ) from error
                     if not password:
                         raise AuthenticationError("Password not provided by user.")
                     await self.client.sign_in(password=password)
