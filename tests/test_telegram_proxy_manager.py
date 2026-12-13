@@ -1,6 +1,7 @@
 import socket
 import sys
 import threading
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -217,6 +218,46 @@ user:pass@host.example:1080
 
         self.assertEqual(result[1], [])
         self.assertEqual(result[4], "cancelled")
+
+    def test_scan_uses_at_most_16_workers_and_reports_active_count(self):
+        lock = threading.Lock()
+        active = 0
+        peak_active = 0
+
+        def fake_probe(endpoint, api_id, api_hash, cancel_event):
+            nonlocal active, peak_active
+            with lock:
+                active += 1
+                peak_active = max(peak_active, active)
+            try:
+                time.sleep(0.02)
+                return False, "simulated unavailable proxy"
+            finally:
+                with lock:
+                    active -= 1
+
+        candidates = [
+            {"protocol": "socks5", "host": f"8.8.8.{index}", "port": 1080}
+            for index in range(1, 33)
+        ]
+        worker = ProxyOperationThread(
+            "scan",
+            proxies=candidates,
+            api_id=12345,
+            api_hash="test-api-hash",
+        )
+        progress = []
+        worker.scan_progress.connect(
+            lambda completed, total, active_count: progress.append(active_count)
+        )
+
+        with patch("PyQtApp.telegram_proxy_manager.probe_telegram_proxy", side_effect=fake_probe):
+            worker._run_scan()
+
+        self.assertEqual(peak_active, 16)
+        self.assertTrue(progress)
+        self.assertTrue(all(0 <= count <= 16 for count in progress))
+        self.assertEqual(progress[-1], 0)
 
     def test_scan_executor_is_shutdown_if_task_submission_fails(self):
         class BrokenExecutor:
