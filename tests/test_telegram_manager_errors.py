@@ -1,4 +1,6 @@
+import sys
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from telethon import errors
@@ -11,6 +13,10 @@ from PyQtApp.telegram_manager import (
     TelegramNetworkError,
     TelegramRPCError,
 )
+
+
+class FakeSocksProxyError(OSError):
+    pass
 
 
 class FakeFloodWaitError(errors.RPCError):
@@ -59,9 +65,16 @@ class TelegramManagerErrorClassificationTests(unittest.IsolatedAsyncioTestCase):
                 logger_callback=lambda *_: None,
             )
 
-    async def test_proxy_transport_failure_is_proxy_error(self):
-        manager = self.make_manager(FakeClient(connect_error=OSError("proxy refused")))
-        with self.assertRaises(ProxyError):
+    async def test_explicit_socks_transport_failure_is_proxy_error(self):
+        fake_socks = SimpleNamespace(ProxyError=FakeSocksProxyError)
+        manager = self.make_manager(FakeClient(connect_error=FakeSocksProxyError("proxy refused")))
+        with patch.dict(sys.modules, {"socks": fake_socks}):
+            with self.assertRaises(ProxyError):
+                await manager.connect()
+
+    async def test_generic_os_error_with_proxy_is_not_proxy_error(self):
+        manager = self.make_manager(FakeClient(connect_error=OSError("network down")))
+        with self.assertRaises(TelegramNetworkError):
             await manager.connect()
 
     async def test_direct_transport_failure_is_network_error(self):
