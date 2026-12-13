@@ -9,6 +9,7 @@ from telethon import TelegramClient, errors, types as telethon_types
 # فرض می‌کنیم main_app یک callback می‌دهد که سطح لاگ را به عنوان رشته می‌پذیرد.
 # از PyQtApp.constants وارد می‌کنیم
 from . import constants # برای دسترسی به LOG_LEVEL_INFO و غیره
+from .log_sanitizer import sanitize_log_message
 
 # logger ماژول دیگر در سطح بالا تعریف نمی‌شود
 # logger = logging.getLogger(__name__)
@@ -52,8 +53,8 @@ class TelegramManager:
 
         proxy_summary = self._proxy_log_summary()
         self._log_message(
-            f"Initializing - API_ID: {self.api_id}, Phone: {self.phone_number}, "
-            f"Session: {self.session_name}, Proxy: {proxy_summary}",
+            f"Initializing Telegram client; API_ID configured; phone/session redacted; "
+            f"proxy={proxy_summary}.",
             constants.LOG_LEVEL_INFO,
         )
 
@@ -98,12 +99,11 @@ class TelegramManager:
 
     def _log_message(self, message: str, level: str):
         """متد داخلی برای استفاده از logger_callback."""
+        safe_message = sanitize_log_message(message)
         if self._logger_callback:
-            # اضافه کردن پیشوند به پیام برای تشخیص منبع لاگ
-            self._logger_callback(f"{self.log_prefix} {message}", level)
+            self._logger_callback(f"{self.log_prefix} {safe_message}", level)
         else:
-            # Fallback اگر logger_callback ارائه نشده باشد (نباید اتفاق بیفتد)
-            print(f"[{level}] {self.log_prefix} {message} (logger_callback not set)")
+            print(f"[{level}] {self.log_prefix} {safe_message} (logger_callback not set)")
 
     @staticmethod
     def _contains_socks_proxy_error(error: BaseException) -> bool:
@@ -157,10 +157,10 @@ class TelegramManager:
     def is_client_potentially_connected(self) -> bool:
         session_file = self.get_session_file_path()
         if os.path.exists(session_file):
-            self._log_message(f"Session file found at '{session_file}'. Client has potentially connected before.", constants.LOG_LEVEL_INFO)
+            self._log_message("Session file exists; client may have connected before.", constants.LOG_LEVEL_INFO)
             return True
         else:
-            self._log_message(f"Session file NOT found at '{session_file}'. Client likely needs full authentication.", constants.LOG_LEVEL_INFO)
+            self._log_message("Session file not found; full authentication may be required.", constants.LOG_LEVEL_INFO)
             return False
 
     async def connect(self, phone_code_callback=None, password_callback=None):
@@ -226,9 +226,8 @@ class TelegramManager:
             me = await self.client.get_me()
             if me:
                 self.me_user_id = me.id
-            display = me.username if me and me.username else (me.first_name if me else "Unknown User")
             self._is_connected = bool(self.client.is_connected())
-            self._log_message(f"Successfully connected and authenticated as {display}.", constants.LOG_LEVEL_SUCCESS)
+            self._log_message("Successfully connected and authenticated to Telegram.", constants.LOG_LEVEL_SUCCESS)
             return True
         except asyncio.CancelledError:
             raise
@@ -242,11 +241,6 @@ class TelegramManager:
             except Exception as close_error:
                 self._log_message(f"Could not close invalid session: {type(close_error).__name__}: {close_error}", constants.LOG_LEVEL_WARN)
             raise AuthenticationError(f"Invalid session or auth key ({type(error).__name__}). Please re-authenticate.") from error
-        except (errors.AuthKeyError, errors.AuthKeyUnregisteredError) as error:
-            self._is_connected = False
-            raise AuthenticationError(
-                f"Invalid session or auth key ({type(error).__name__}). Please re-authenticate."
-            ) from error
         except errors.RPCError as error:
             self._is_connected = bool(self.client.is_connected())
             raise TelegramRPCError(f"Telegram RPC request failed: {type(error).__name__}: {error}") from error
@@ -298,7 +292,7 @@ class TelegramManager:
             self._log_message("Fetching self user info...", constants.LOG_LEVEL_DEBUG)
             me = await self.client.get_me()
             if me: self.me_user_id = me.id
-            self._log_message(f"Successfully fetched self info for user ID: {self.me_user_id}", constants.LOG_LEVEL_INFO)
+            self._log_message("Successfully fetched Telegram self information.", constants.LOG_LEVEL_INFO)
             return me
         except errors.AuthKeyError:
              self._log_message("Auth key error during get_me. Session might be invalid.", constants.LOG_LEVEL_ERROR)
@@ -353,12 +347,12 @@ class TelegramManager:
         await self._ensure_loop()
         if not self.is_connected():
             self._log_message(f"Not connected when trying to download profile photo for entity_id {entity_id}.", constants.LOG_LEVEL_WARN); return None
-        self._log_message(f"Attempting to download profile photo for entity ID {entity_id} to {file_path}", constants.LOG_LEVEL_DEBUG)
+        self._log_message("Attempting to download Telegram profile photo.", constants.LOG_LEVEL_DEBUG)
         try:
             os.makedirs(os.path.dirname(file_path), exist_ok=True)
             entity = await self.client.get_entity(entity_id)
             result_path = await self.client.download_profile_photo(entity, file=file_path, download_big=download_big)
-            if result_path: self._log_message(f"Successfully downloaded profile photo for {entity_id} to {result_path}", constants.LOG_LEVEL_INFO)
+            if result_path: self._log_message("Successfully downloaded Telegram profile photo.", constants.LOG_LEVEL_INFO)
             else: self._log_message(f"Entity {entity_id} may have no downloadable profile photo.", constants.LOG_LEVEL_INFO)
             return result_path 
         except ValueError: self._log_message(f"Could not find entity for ID {entity_id} to download photo.", constants.LOG_LEVEL_ERROR); return None
@@ -369,13 +363,16 @@ class TelegramManager:
         await self._ensure_loop()
         if not self.is_connected():
             self._log_message(f"Not connected when trying to get chat history for {chat_id}.", constants.LOG_LEVEL_WARN); raise ConnectionError("Client not connected.")
-        self._log_message(f"Fetching chat history for {chat_id} (L:{limit},OffID:{offset_id},MinID:{min_id})", constants.LOG_LEVEL_INFO)
+        self._log_message(
+            f"Fetching chat history (limit={limit}, offset_id={offset_id}, min_id={min_id}).",
+            constants.LOG_LEVEL_INFO,
+        )
         messages = []
         try:
             peer_entity = int(chat_id) if isinstance(chat_id, str) and chat_id.lstrip('-').isdigit() else chat_id
             async for message in self.client.iter_messages(entity=peer_entity, limit=limit, offset_id=offset_id, min_id=min_id, max_id=max_id, add_offset=add_offset, offset_date=offset_date):
                 messages.append(message)
-            self._log_message(f"Successfully fetched {len(messages)} messages for chat {chat_id}.", constants.LOG_LEVEL_INFO)
+            self._log_message(f"Successfully fetched {len(messages)} Telegram messages.", constants.LOG_LEVEL_INFO)
             return messages
         except (ValueError, errors.ChatIdInvalidError) as e: self._log_message(f"Invalid chat_id or entity not found: {chat_id} - {e}", constants.LOG_LEVEL_ERROR); raise TelegramManagerError(f"Invalid chat_id/entity: {e}") from e
         except errors.AuthKeyError: self._log_message(f"Auth key error during get_chat_history for {chat_id}.", constants.LOG_LEVEL_ERROR); await self.disconnect(); raise AuthenticationError("Invalid session.")
@@ -385,11 +382,14 @@ class TelegramManager:
         await self._ensure_loop()
         if not self.is_connected():
             self._log_message(f"Not connected when trying to send message to {chat_id_or_username}.", constants.LOG_LEVEL_WARN); raise ConnectionError("Client not connected.")
-        self._log_message(f"Attempting to send message to '{chat_id_or_username}': '{message_text[:50]}...'", constants.LOG_LEVEL_DEBUG)
+        self._log_message(
+            f"Attempting to send Telegram message; destination redacted; payload_length={len(message_text)}.",
+            constants.LOG_LEVEL_DEBUG,
+        )
         try:
             entity = await self.client.get_entity(chat_id_or_username)
             sent_message = await self.client.send_message(entity, message_text)
-            self._log_message(f"Message successfully sent to '{chat_id_or_username}'. Message ID: {sent_message.id}", constants.LOG_LEVEL_INFO)
+            self._log_message("Telegram message sent successfully; destination and message ID redacted.", constants.LOG_LEVEL_INFO)
             return sent_message
         except (ValueError, errors.RPCError) as e: self._log_message(f"Error sending message to '{chat_id_or_username}': {e}", constants.LOG_LEVEL_ERROR); raise TelegramManagerError(f"Failed to send message: {e}") from e
         except Exception as e: self._log_message(f"Unexpected error sending message to '{chat_id_or_username}': {e}", constants.LOG_LEVEL_ERROR); raise TelegramManagerError(f"Unexpected send error: {e}") from e
@@ -398,7 +398,10 @@ class TelegramManager:
         await self._ensure_loop()
         if not self.is_connected():
             self._log_message(f"Not connected when trying to download media to {file_path}.", constants.LOG_LEVEL_WARN); return None
-        self._log_message(f"Attempting to download media to {file_path} (Thumbnail: {thumb_flag})", constants.LOG_LEVEL_DEBUG)
+        self._log_message(
+            f"Attempting Telegram media download (thumbnail={bool(thumb_flag)}).",
+            constants.LOG_LEVEL_DEBUG,
+        )
         try:
             os.makedirs(os.path.dirname(file_path), exist_ok=True)
             thumb_param = 's' if thumb_flag else None # 's' برای تامبنیل کوچک، یا می‌توانید انواع دیگر را هم مدیریت کنید
