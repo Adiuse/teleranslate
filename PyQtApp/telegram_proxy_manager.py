@@ -1214,6 +1214,7 @@ class TelegramProxyManager(QObject):
         if self._shutdown_requested:
             return
         payload = payload if isinstance(payload, dict) else {}
+        global_error = str(payload.get("error") or "").strip()
         new_proxies = payload.get("proxies", [])
         stats = payload.get("stats", [])
         fetched_at = payload.get("fetched_at", "")
@@ -1265,7 +1266,7 @@ class TelegramProxyManager(QObject):
                 if isinstance(endpoint, dict):
                     name = str(endpoint.get("source", "")).casefold()
                     proxies_by_source.setdefault(name, []).append(endpoint)
-        if not stats:
+        if not stats and not global_error:
             successful_sources.update(proxies_by_source)
 
         self._pool = merge_proxy_pools_fairly(
@@ -1287,7 +1288,6 @@ class TelegramProxyManager(QObject):
             for endpoint in new_proxies
             if isinstance(endpoint, dict)
         })
-        global_error = str(payload.get("error") or "").strip()
         status = (
             f"واکشی تمام شد: {len(stats)} منبع بررسی شد؛ "
             f"{successful_count} منبع موفق؛ {unique_new_count} پروکسی یکتای جدید؛ "
