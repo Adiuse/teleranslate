@@ -355,7 +355,7 @@ class DatabaseManager:
         query = """
             SELECT gumid, chat_id, sender, original_message,
                    media_local_path, media_type, thumbnail_local_path,
-                   direction, timestamp, source_lang, target_lang, telegram_message_id
+                   direction, timestamp, source_lang, target_lang, translation_provider, telegram_message_id
             FROM translations
             WHERE chat_id = ? AND (translated_message IS NULL OR translated_message = '')
                   AND (original_message IS NOT NULL AND original_message != '' OR media_local_path IS NOT NULL)
@@ -384,7 +384,7 @@ class DatabaseManager:
         query = """
             SELECT gumid, chat_id, sender, original_message,
                    media_local_path, media_type, thumbnail_local_path,
-                   translated_message, direction, timestamp, source_lang, target_lang, telegram_message_id
+                   translated_message, direction, timestamp, source_lang, target_lang, translation_provider, telegram_message_id
             FROM translations
             WHERE chat_id = ?
             ORDER BY timestamp DESC
