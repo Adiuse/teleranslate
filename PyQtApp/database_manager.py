@@ -121,12 +121,12 @@ class DatabaseManager:
             cursor.execute(f"CREATE INDEX IF NOT EXISTS idx_chat_list_title ON {constants.CHAT_LIST_TABLE_NAME} (title)")
 
             self.db_conn.commit()
-            self._log(f"پایگاه داده SQLite در {self.db_path} با موفقیت باز/ایجاد شد.", constants.LOG_LEVEL_DB_INIT)
+            self._log("پایگاه داده SQLite با موفقیت باز/ایجاد شد؛ مسیر فایل مخفی است.", constants.LOG_LEVEL_DB_INIT)
         except sqlite3.Error as e:
-            error_msg = f"خطا در اتصال یا ایجاد جداول پایگاه داده SQLite ({self.db_path}): {e}"
+            error_msg = f"خطا در راه‌اندازی پایگاه داده SQLite: {type(e).__name__}"
             self._log(error_msg, constants.LOG_LEVEL_DB_ERROR)
             self.db_conn = None
-            raise RuntimeError(error_msg)
+            raise RuntimeError(error_msg) from e
 
     def execute_query(self, query: str, params: tuple = (), fetch_one: bool = False, fetch_all: bool = False, commit: bool = False):
         """
