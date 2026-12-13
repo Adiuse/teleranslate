@@ -125,6 +125,30 @@ class ProxyHealthGenerationTests(unittest.TestCase):
         self.assertEqual(manager._consecutive_failures, 1)
         self.assertEqual(config.last_check, "")
 
+    def test_restarting_health_monitor_cancels_old_probe_and_resets_failure_window(self):
+        manager, config = self.make_manager()
+
+        class RunningProbe:
+            mode = "probe"
+            cancelled = False
+            def isRunning(self): return True
+            def cancel(self): self.cancelled = True
+
+        probe = RunningProbe()
+        manager._thread = probe
+        manager._consecutive_failures = 2
+        config.failures = 2
+        generation = manager._health_generation
+
+        manager.start_health_monitor(12345, "test-api-hash")
+
+        self.assertTrue(probe.cancelled)
+        self.assertEqual(manager._health_generation, generation + 1)
+        self.assertTrue(manager._health_timer.isActive())
+        self.assertEqual(manager._consecutive_failures, 0)
+        self.assertEqual(config.failures, 0)
+        manager.stop_health_monitor()
+
     def test_stopping_health_monitor_cancels_running_probe_and_invalidates_generation(self):
         manager, config = self.make_manager()
 
@@ -204,6 +228,44 @@ class ProxyHealthGenerationTests(unittest.TestCase):
 
         self.assertIn(new_proxy, manager._pool)
         self.assertEqual(config.pool, manager._pool)
+
+    def test_cancelled_partial_fetch_preserves_unvisited_source_pool_and_stats(self):
+        manager, config = self.make_manager()
+        old_backup = endpoint("1.1.1.1", "backup")
+        new_primary = endpoint("8.8.4.4", "primary")
+        manager._pool = [old_backup]
+        config.pool = [old_backup]
+        config.last_fetch = "previous-fetch"
+        config.stats = [{
+            "name": "backup",
+            "records_read": 10,
+            "valid": 5,
+            "rejected": 5,
+            "last_success_at": "previous-success",
+        }]
+
+        manager._handle_fetch_completed({
+            "proxies": [new_primary],
+            "proxies_by_source": {"primary": [new_primary]},
+            "stats": [{
+                "name": "primary",
+                "url": "https://raw.githubusercontent.com/a/b/main/proxies.txt",
+                "records_read": 1,
+                "valid": 1,
+                "rejected": 0,
+                "duplicates": 0,
+                "error": "",
+            }],
+            "fetched_at": "partial-fetch",
+            "cancelled": True,
+            "error": "",
+        })
+
+        self.assertIn(new_primary, manager._pool)
+        self.assertIn(old_backup, manager._pool)
+        backup_stats = next(item for item in config.stats if item["name"] == "backup")
+        self.assertEqual(backup_stats["last_success_at"], "previous-success")
+        self.assertEqual(config.last_fetch, "previous-fetch")
 
     def test_global_fetch_failure_is_reported_and_keeps_existing_pool(self):
         manager, config = self.make_manager()
