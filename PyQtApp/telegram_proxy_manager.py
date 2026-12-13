@@ -836,22 +836,29 @@ class ProxyOperationThread(QThread):
             max_workers=MAX_PROXY_WORKERS,
             thread_name_prefix="TelegramProxyProbe",
         )
-        futures = {
-            executor.submit(
-                probe_telegram_proxy,
-                endpoint,
-                self.api_id,
-                self.api_hash,
-                self.cancel_event,
-            ): endpoint
-            for endpoint in candidates
-        }
+        futures = {}
         try:
+            # Submit inside the protected lifetime block: even a partial submit
+            # failure must shut down the executor and release its worker threads.
+            for endpoint in candidates:
+                if self.cancel_event.is_set():
+                    break
+                future = executor.submit(
+                    probe_telegram_proxy,
+                    endpoint,
+                    self.api_id,
+                    self.api_hash,
+                    self.cancel_event,
+                )
+                futures[future] = endpoint
+
             for future in concurrent.futures.as_completed(futures):
                 completed += 1
                 endpoint = futures[future]
                 try:
                     healthy, detail = future.result()
+                except concurrent.futures.CancelledError:
+                    healthy, detail = False, "Proxy probe cancelled."
                 except Exception as error:
                     healthy = False
                     detail = f"{type(error).__name__}: {str(error)[:160]}"
@@ -870,6 +877,9 @@ class ProxyOperationThread(QThread):
                             pending.cancel()
                     break
         finally:
+            if self.cancel_event.is_set():
+                for pending in futures:
+                    pending.cancel()
             executor.shutdown(wait=True, cancel_futures=True)
             self.scan_progress.emit(completed, total, 0)
 
