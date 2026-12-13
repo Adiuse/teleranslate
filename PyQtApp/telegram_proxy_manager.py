@@ -139,6 +139,134 @@ def _valid_host(host: str, public_only: bool = False) -> bool:
         return bool(_HOSTNAME_RE.fullmatch(candidate))
 
 
+class ProxyEndpointError(ValueError):
+    """Raised when a proxy endpoint cannot be resolved and pinned safely."""
+
+
+def _is_allowed_explicit_private_ip(address) -> bool:
+    return bool(
+        address.is_private or address.is_loopback or address.is_link_local
+    ) and not (
+        address.is_multicast or address.is_unspecified or address.is_reserved
+    )
+
+
+def _public_addresses_from_getaddrinfo(address_infos):
+    addresses = []
+    for item in address_infos:
+        try:
+            raw_address = str(item[4][0])
+            if "%" in raw_address:
+                raise ProxyEndpointError("Scoped proxy IP addresses are not supported.")
+            address = ipaddress.ip_address(raw_address)
+        except ProxyEndpointError:
+            raise
+        except (IndexError, TypeError, ValueError):
+            continue
+        if address not in addresses:
+            addresses.append(address)
+
+    if not addresses:
+        raise ProxyEndpointError("Proxy hostname did not resolve to a usable IP address.")
+    unsafe_addresses = [address for address in addresses if not address.is_global]
+    if unsafe_addresses:
+        rendered = ", ".join(str(address) for address in unsafe_addresses[:3])
+        raise ProxyEndpointError(
+            f"Proxy hostname resolved to a non-public or unsafe IP address: {rendered}"
+        )
+    return addresses
+
+
+def resolve_proxy_host(
+    host: str,
+    port: int,
+    *,
+    allow_private_ip_literal: bool = False,
+) -> str:
+    """Resolve once, reject unsafe DNS answers, and return the exact IP to pin."""
+    candidate = str(host or "").strip()
+    if not _valid_host(candidate):
+        raise ProxyEndpointError("Proxy host is invalid.")
+
+    try:
+        port = int(port)
+    except (TypeError, ValueError) as error:
+        raise ProxyEndpointError("Proxy port is invalid.") from error
+    if not 1 <= port <= 65535:
+        raise ProxyEndpointError("Proxy port must be between 1 and 65535.")
+
+    if "%" in candidate:
+        raise ProxyEndpointError("Scoped proxy IP addresses are not supported.")
+
+    try:
+        literal_address = ipaddress.ip_address(candidate)
+    except ValueError:
+        literal_address = None
+
+    if literal_address is not None:
+        if literal_address.is_global or (
+            allow_private_ip_literal and _is_allowed_explicit_private_ip(literal_address)
+        ):
+            return str(literal_address)
+        raise ProxyEndpointError(
+            "A non-public proxy IP is not allowed unless it is an explicitly configured "
+            "private IP literal in manual proxy mode."
+        )
+
+    # Hostnames are always required to resolve exclusively to public addresses.
+    # Users who need a local manual proxy can configure its literal IP (e.g. 127.0.0.1).
+    if not _valid_host(candidate, public_only=True):
+        raise ProxyEndpointError("Proxy hostname is invalid or local-only.")
+
+    try:
+        address_infos = socket.getaddrinfo(
+            candidate,
+            port,
+            family=socket.AF_UNSPEC,
+            type=socket.SOCK_STREAM,
+        )
+    except OSError as error:
+        raise ProxyEndpointError(
+            f"Proxy DNS resolution failed: {type(error).__name__}: {error}"
+        ) from error
+
+    return str(_public_addresses_from_getaddrinfo(address_infos)[0])
+
+
+async def _resolve_public_proxy_host_async(host: str, port: int) -> str:
+    """Async equivalent used by proxy probes; returns the IP that will be dialed."""
+    candidate = str(host or "").strip()
+    if not _valid_host(candidate, public_only=True) or "%" in candidate:
+        raise ProxyEndpointError("Proxy hostname or IP is invalid or non-public.")
+
+    try:
+        literal_address = ipaddress.ip_address(candidate)
+    except ValueError:
+        literal_address = None
+
+    if literal_address is not None:
+        if not literal_address.is_global:
+            raise ProxyEndpointError("Proxy endpoint resolved to a non-public or unsafe IP address.")
+        return str(literal_address)
+
+    try:
+        address_infos = await asyncio.wait_for(
+            asyncio.get_running_loop().getaddrinfo(
+                candidate,
+                int(port),
+                family=socket.AF_UNSPEC,
+                type=socket.SOCK_STREAM,
+            ),
+            timeout=3,
+        )
+    except Exception as error:
+        raise ProxyEndpointError(
+            f"Proxy DNS resolution failed: {type(error).__name__}: {error}"
+        ) from error
+
+    return str(_public_addresses_from_getaddrinfo(address_infos)[0])
+
+
 def parse_proxy_source(text: str, source: dict) -> tuple[list[dict], int, int]:
     protocol = str(source.get("protocol", "socks5")).strip().lower()
     if protocol not in SUPPORTED_PROXY_PROTOCOLS:
@@ -208,18 +336,46 @@ def build_telethon_proxy_config(
     port: int,
     username: str | None = None,
     password: str | None = None,
+    *,
+    resolved_host: str | None = None,
+    allow_private_ip_literal: bool = False,
 ):
-    """Build the PySocks tuple Telethon expects; never silently return None."""
+    """Build a Telethon proxy tuple pinned to a previously validated IP address."""
     protocol = str(protocol).strip().lower()
     if protocol not in SUPPORTED_PROXY_PROTOCOLS:
         raise ValueError(f"Unsupported proxy protocol: {protocol}")
     if not _valid_host(str(host).strip()):
-        raise ValueError("Proxy host is invalid.")
-    port = int(port)
+        raise ProxyEndpointError("Proxy host is invalid.")
+    try:
+        port = int(port)
+    except (TypeError, ValueError) as error:
+        raise ProxyEndpointError("Proxy port is invalid.") from error
     if not 1 <= port <= 65535:
-        raise ValueError("Proxy port must be between 1 and 65535.")
+        raise ProxyEndpointError("Proxy port must be between 1 and 65535.")
     if bool(username) != bool(password):
         raise ValueError("Proxy username and password must either both be set or both be empty.")
+
+    if resolved_host is None:
+        pinned_host = resolve_proxy_host(
+            host,
+            port,
+            allow_private_ip_literal=allow_private_ip_literal,
+        )
+    else:
+        candidate_ip = str(resolved_host).strip()
+        if "%" in candidate_ip:
+            raise ProxyEndpointError("Scoped proxy IP addresses are not supported.")
+        try:
+            address = ipaddress.ip_address(candidate_ip)
+        except ValueError as error:
+            raise ProxyEndpointError(
+                "The resolved proxy address must be a literal IP; hostnames are never passed to PySocks."
+            ) from error
+        if not address.is_global and not (
+            allow_private_ip_literal and _is_allowed_explicit_private_ip(address)
+        ):
+            raise ProxyEndpointError("The pinned proxy IP is not public.")
+        pinned_host = str(address)
 
     try:
         import socks
@@ -234,9 +390,11 @@ def build_telethon_proxy_config(
         "socks4": socks.SOCKS4,
         "http": socks.HTTP,
     }
+    # PySocks receives a literal IP, not the original hostname. DNS therefore
+    # cannot change between validation and the actual TCP connection.
     return (
         proxy_types[protocol],
-        str(host).strip(),
+        pinned_host,
         port,
         True,
         username or None,
@@ -257,22 +415,12 @@ async def _probe_telegram_proxy_async(
     if cancel_event is not None and cancel_event.is_set():
         return False, "Proxy probe cancelled."
     try:
-        resolved = await asyncio.wait_for(
-            asyncio.get_running_loop().getaddrinfo(
-                endpoint["host"],
-                int(endpoint["port"]),
-                type=socket.SOCK_STREAM,
-            ),
-            timeout=3,
+        resolved_host = await _resolve_public_proxy_host_async(
+            endpoint["host"],
+            int(endpoint["port"]),
         )
-        resolved_addresses = {
-            ipaddress.ip_address(item[4][0].split("%", 1)[0])
-            for item in resolved
-        }
-        if not resolved_addresses or any(not address.is_global for address in resolved_addresses):
-            return False, "Proxy endpoint resolved to a non-public or unsafe IP address."
-    except Exception as error:
-        return False, f"Proxy DNS resolution failed: {type(error).__name__}"
+    except ProxyEndpointError as error:
+        return False, f"Proxy DNS/safety validation failed: {error}"
 
     if cancel_event is not None and cancel_event.is_set():
         return False, "Proxy probe cancelled."
@@ -280,6 +428,7 @@ async def _probe_telegram_proxy_async(
         endpoint["protocol"],
         endpoint["host"],
         endpoint["port"],
+        resolved_host=resolved_host,
     )
     client = TelegramClient(
         MemorySession(),
