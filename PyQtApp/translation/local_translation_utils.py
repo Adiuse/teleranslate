@@ -228,13 +228,33 @@ def _read_cgroup_file(path: Path) -> str:
         return ""
 
 
+def _cgroup_relative_ancestors(group_path: str):
+    """Yield the current cgroup path and each parent up to the mount root."""
+    parts = [
+        part for part in str(group_path or "").split("/")
+        if part and part not in {".", ".."}
+    ]
+    for depth in range(len(parts), -1, -1):
+        yield Path(*parts[:depth]) if depth else Path()
+
+
+def _cgroup_base_candidates(root: Path, relative: Path, controller: str | None = None):
+    """Return plausible v1/v2 mount paths for one cgroup and its ancestors."""
+    if controller == "memory":
+        yield root / "memory" / relative
+    elif controller == "cpu":
+        yield root / "cpu" / relative
+        yield root / "cpu,cpuacct" / relative
+    yield root / relative
+
+
 def effective_available_memory_bytes(
     system_available_bytes: int,
     *,
     cgroup_root: str = "/sys/fs/cgroup",
     proc_cgroup_path: str = "/proc/self/cgroup",
 ) -> int:
-    """Return the lower of host-available RAM and the current cgroup memory headroom."""
+    """Return host RAM headroom capped by every finite cgroup ancestor limit."""
     system_available = max(0, int(system_available_bytes))
     root = Path(cgroup_root)
     try:
@@ -242,57 +262,56 @@ def effective_available_memory_bytes(
     except (OSError, UnicodeError):
         lines = []
 
-    memory_limit = None
-    memory_usage = None
+    headrooms = []
     for line in lines:
         parts = line.split(":", 2)
         if len(parts) != 3:
             continue
         _, controllers, group_path = parts
-        relative = group_path.lstrip("/")
-        if not controllers:
-            base = root / relative
-            limit_text = _read_cgroup_file(base / "memory.max")
-            usage_text = _read_cgroup_file(base / "memory.current")
-            if limit_text and limit_text != "max":
-                try:
-                    memory_limit = int(limit_text)
-                    memory_usage = int(usage_text) if usage_text else 0
-                    break
-                except ValueError:
-                    pass
-        elif "memory" in controllers.split(","):
-            bases = (root / "memory" / relative, root / relative)
-            for base in bases:
-                limit_text = _read_cgroup_file(base / "memory.limit_in_bytes")
-                usage_text = _read_cgroup_file(base / "memory.usage_in_bytes")
+        controller = "memory" if "memory" in controllers.split(",") else None
+        if controllers and controller is None:
+            continue
+
+        visited_bases = set()
+        for relative in _cgroup_relative_ancestors(group_path):
+            for base in _cgroup_base_candidates(root, relative, controller):
+                if base in visited_bases:
+                    continue
+                visited_bases.add(base)
+                limit_name = "memory.max" if not controllers else "memory.limit_in_bytes"
+                usage_name = "memory.current" if not controllers else "memory.usage_in_bytes"
+                limit_text = _read_cgroup_file(base / limit_name)
+                usage_text = _read_cgroup_file(base / usage_name)
+                if not limit_text or limit_text == "max":
+                    continue
                 try:
                     limit_value = int(limit_text)
-                    if 0 < limit_value < (1 << 60):
-                        memory_limit = limit_value
-                        memory_usage = int(usage_text) if usage_text else 0
-                        break
+                    usage_value = int(usage_text) if usage_text else 0
                 except ValueError:
                     continue
-            if memory_limit is not None:
-                break
+                if limit_value <= 0:
+                    continue
+                # cgroup v1 represents "unlimited" with a very large sentinel.
+                if controllers and limit_value >= (1 << 60):
+                    continue
+                headrooms.append(max(0, limit_value - max(0, usage_value)))
 
-    if memory_limit is None:
-        # Root-only fallback for cgroup v2 environments with a non-standard
-        # /proc/self/cgroup layout.
+    if not headrooms:
+        # Compatibility fallback for cgroup v2 mounts with an unusual proc path.
         limit_text = _read_cgroup_file(root / "memory.max")
         usage_text = _read_cgroup_file(root / "memory.current")
         if limit_text and limit_text != "max":
             try:
-                memory_limit = int(limit_text)
-                memory_usage = int(usage_text) if usage_text else 0
+                limit_value = int(limit_text)
+                usage_value = int(usage_text) if usage_text else 0
+                if limit_value > 0:
+                    headrooms.append(max(0, limit_value - max(0, usage_value)))
             except ValueError:
-                memory_limit = None
+                pass
 
-    if memory_limit is None:
+    if not headrooms:
         return system_available
-    cgroup_available = max(0, memory_limit - max(0, memory_usage or 0))
-    return min(system_available, cgroup_available)
+    return min(system_available, min(headrooms))
 
 
 def detect_available_cpu_count(
@@ -302,7 +321,7 @@ def detect_available_cpu_count(
     cgroup_root: str = "/sys/fs/cgroup",
     proc_cgroup_path: str = "/proc/self/cgroup",
 ) -> int:
-    """Respect CPU affinity and cgroup quotas instead of relying only on host CPU count."""
+    """Respect CPU affinity and the tightest finite quota in every cgroup ancestor."""
     logical_cpus = max(1, int(cpu_count or os.cpu_count() or 1))
     if affinity_count is None:
         try:
@@ -317,50 +336,53 @@ def detect_available_cpu_count(
     except (OSError, UnicodeError):
         lines = []
 
-    quota = None
-    period = None
+    quota_limits = []
     for line in lines:
         parts = line.split(":", 2)
         if len(parts) != 3:
             continue
         _, controllers, group_path = parts
-        relative = group_path.lstrip("/")
-        if not controllers:
-            values = _read_cgroup_file(root / relative / "cpu.max").split()
-            if len(values) == 2 and values[0] != "max":
-                try:
-                    quota, period = int(values[0]), int(values[1])
-                    break
-                except ValueError:
-                    pass
-        elif "cpu" in controllers.split(","):
-            base_candidates = (
-                root / "cpu" / relative,
-                root / "cpu,cpuacct" / relative,
-                root / relative,
-            )
-            for base in base_candidates:
-                try:
-                    quota = int(_read_cgroup_file(base / "cpu.cfs_quota_us"))
-                    period = int(_read_cgroup_file(base / "cpu.cfs_period_us"))
-                    if quota > 0 and period > 0:
-                        break
-                except ValueError:
-                    quota = period = None
-            if quota and period:
-                break
+        controller = "cpu" if "cpu" in controllers.split(",") else None
+        if controllers and controller is None:
+            continue
 
-    if quota is None or period is None:
+        visited_bases = set()
+        for relative in _cgroup_relative_ancestors(group_path):
+            for base in _cgroup_base_candidates(root, relative, controller):
+                if base in visited_bases:
+                    continue
+                visited_bases.add(base)
+                if not controllers:
+                    values = _read_cgroup_file(base / "cpu.max").split()
+                    if len(values) != 2 or values[0] == "max":
+                        continue
+                    try:
+                        quota, period = int(values[0]), int(values[1])
+                    except ValueError:
+                        continue
+                else:
+                    try:
+                        quota = int(_read_cgroup_file(base / "cpu.cfs_quota_us"))
+                        period = int(_read_cgroup_file(base / "cpu.cfs_period_us"))
+                    except ValueError:
+                        continue
+                # A v1 quota of -1 means unlimited at this level. Continue
+                # walking parents because an ancestor may still impose a cap.
+                if quota > 0 and period > 0:
+                    quota_limits.append(max(1, quota // period))
+
+    if not quota_limits:
         values = _read_cgroup_file(root / "cpu.max").split()
         if len(values) == 2 and values[0] != "max":
             try:
                 quota, period = int(values[0]), int(values[1])
+                if quota > 0 and period > 0:
+                    quota_limits.append(max(1, quota // period))
             except ValueError:
-                quota = period = None
+                pass
 
-    if quota is not None and period and quota > 0 and period > 0:
-        quota_cpus = max(1, quota // period)
-        effective = min(effective, quota_cpus)
+    if quota_limits:
+        effective = min(effective, min(quota_limits))
     return max(1, effective)
 
 
