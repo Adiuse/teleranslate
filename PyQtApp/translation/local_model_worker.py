@@ -294,6 +294,13 @@ class LocalModelWorker(QObject):
                     "وابستگی psutil نصب نیست؛ آن را از PyQtApp/requirements-local.txt نصب کنید."
                 ) from error
 
+            if self._stop_event.is_set():
+                return
+            # Reject insufficient memory before downloading the 1.35 GB model.
+            preflight_host_memory = int(psutil.virtual_memory().available)
+            preflight_memory = effective_available_memory_bytes(preflight_host_memory)
+            self._context_size, batch_size = select_runtime_profile(preflight_memory)
+
             if self.model_path:
                 model_file = Path(self.model_path).expanduser()
                 if not model_file.is_file() or model_file.suffix.lower() != ".gguf":
