@@ -2102,21 +2102,30 @@ class LocalTranslatorApp(QMainWindow):
             # or where the translation was successful but the response from Node was empty/whitespace
             elif status_from_handler == "no_text_to_translate_after_emoji_processing_ws" or \
                  (status_from_handler == "success" and not (response_from_node or "").strip()):
-                # If the translator said there was no text to translate (e.g., it was only emojis or the original text
-                # became empty after processing) OR if the translation was successful but the result from Node is empty.
-                # In this case, we only send the leading and trailing emojis of the original user text.
-                leading_emojis, core_text_after_internal_strip, trailing_emojis = utils.process_text_for_translation_state2(raw_original_text_from_user)
-
-                # If the original text was only emojis (core_text_after_internal_strip is empty)
-                # or if there was no text for translation (response_from_node is empty)
-                # we only send the leading and trailing emojis.
-                text_to_send_to_telegram_api = f"{leading_emojis}{trailing_emojis}".strip()
-
-                if text_to_send_to_telegram_api: # If there was at least one emoji at the start or end
-                    ui_translation_display_text = "[فقط ایموجی - بدون ترجمه متنی]" if not core_text_after_internal_strip.strip() else "[متن میانی برای ترجمه یافت نشد، فقط ایموجی‌های اطراف ارسال شد]"
-                else: # If there were no leading or trailing emojis either (and core text was also empty)
-                    ui_translation_display_text = "[پیام خالی یا فقط شامل ایموجی‌های میانی بود - چیزی ارسال نشد]"
-                    text_to_send_to_telegram_api = None # Ensure nothing is sent
+                # Local returns the complete original payload; Gemini keeps its
+                # legacy boundary-emoji reconstruction.
+                if provider == "local":
+                    text_to_send_to_telegram_api = raw_original_text_from_user
+                    _, local_core_text, _ = utils.process_text_for_translation_state2(
+                        raw_original_text_from_user
+                    )
+                    ui_translation_display_text = (
+                        "[فقط ایموجی - بدون ترجمه متنی]"
+                        if not local_core_text.strip()
+                        else "[متن قابل ترجمه یافت نشد؛ متن اصلی ارسال شد]"
+                    )
+                else:
+                    leading_emojis, core_text_after_internal_strip, trailing_emojis = utils.process_text_for_translation_state2(raw_original_text_from_user)
+                    text_to_send_to_telegram_api = f"{leading_emojis}{trailing_emojis}".strip()
+                    if text_to_send_to_telegram_api:
+                        ui_translation_display_text = (
+                            "[فقط ایموجی - بدون ترجمه متنی]"
+                            if not core_text_after_internal_strip.strip()
+                            else "[متن میانی برای ترجمه یافت نشد، فقط ایموجی‌های اطراف ارسال شد]"
+                        )
+                    else:
+                        ui_translation_display_text = "[پیام خالی یا فقط شامل ایموجی‌های میانی بود - چیزی ارسال نشد]"
+                        text_to_send_to_telegram_api = None
 
             # Handle successful translation with a non-empty response from Node
             elif status_from_handler == "success" and response_from_node and response_from_node.strip():
