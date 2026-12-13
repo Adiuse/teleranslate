@@ -34,8 +34,10 @@ _WINDOWS_PATH = re.compile(r"(?i)\b[A-Z]:\\(?:[^\\\s]+\\)*[^\\\s]+")
 def sanitize_log_message(message: object) -> str:
     """Redact credentials, Telegram identifiers and usernames from application logs."""
     text = str(message)
-    text = _SECRET_ASSIGNMENT.sub(lambda match: f"{match.group(1)}{match.group(2)}[REDACTED]", text)
+    # Redact bearer credentials before the generic authorization assignment
+    # pattern consumes the "Bearer" scheme token.
     text = _BEARER.sub("Bearer [REDACTED]", text)
+    text = _SECRET_ASSIGNMENT.sub(lambda match: f"{match.group(1)}{match.group(2)}[REDACTED]", text)
     text = _PROXY_CREDENTIALS.sub(lambda match: f"{match.group(1)}://[REDACTED]@", text)
     text = _TELEGRAM_BOT_TOKEN.sub("[REDACTED_BOT_TOKEN]", text)
     text = _IDENTIFIER.sub("[REDACTED_ID]", text)
