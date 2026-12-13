@@ -832,6 +832,24 @@ class ProxyOperationThread(QThread):
         winner = None
         completed = 0
         failure_reasons = {}
+        active_workers = 0
+        active_workers_lock = threading.Lock()
+
+        def run_probe(endpoint):
+            nonlocal active_workers
+            with active_workers_lock:
+                active_workers += 1
+            try:
+                return probe_telegram_proxy(
+                    endpoint,
+                    self.api_id,
+                    self.api_hash,
+                    self.cancel_event,
+                )
+            finally:
+                with active_workers_lock:
+                    active_workers -= 1
+
         executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=MAX_PROXY_WORKERS,
             thread_name_prefix="TelegramProxyProbe",
@@ -843,13 +861,7 @@ class ProxyOperationThread(QThread):
             for endpoint in candidates:
                 if self.cancel_event.is_set():
                     break
-                future = executor.submit(
-                    probe_telegram_proxy,
-                    endpoint,
-                    self.api_id,
-                    self.api_hash,
-                    self.cancel_event,
-                )
+                future = executor.submit(run_probe, endpoint)
                 futures[future] = endpoint
 
             for future in concurrent.futures.as_completed(futures):
@@ -865,7 +877,8 @@ class ProxyOperationThread(QThread):
                 if not healthy:
                     reason = str(detail or "unknown failure")[:160]
                     failure_reasons[reason] = failure_reasons.get(reason, 0) + 1
-                active = max(0, min(MAX_PROXY_WORKERS, total - completed))
+                with active_workers_lock:
+                    active = active_workers
                 self.scan_progress.emit(completed, total, active)
                 if self.cancel_event.is_set():
                     break
