@@ -58,7 +58,7 @@ except ImportError as e:
 
 
 from .telegram_manager import TelegramManager, AuthenticationError, ProxyError, TelegramManagerError
-from .telegram_proxy_manager import TelegramProxyManager, build_telethon_proxy_config
+from .telegram_proxy_manager import TelegramProxyManager, ProxyEndpointError, build_telethon_proxy_config
 
 
 from .ui_components.top_bar_widget import TopBarWidget
@@ -616,6 +616,7 @@ class LocalTranslatorApp(QMainWindow):
                         int(proxy_port_str),
                         proxy_username,
                         proxy_password,
+                        allow_private_ip_literal=True,
                     )
                     self._log(
                         f"پروکسی دستی فعال شد: {proxy_type}://{proxy_addr}:{int(proxy_port_str)}",
@@ -637,6 +638,11 @@ class LocalTranslatorApp(QMainWindow):
             )
             # لاگ ایجاد موفق در خود __init__ زده شده.
 
+        except ProxyEndpointError as e_proxy:
+            self._log(f"پروکسی به دلیل اعتبارسنجی DNS/IP رد شد: {e_proxy}", constants.LOG_LEVEL_ERROR)
+            if proxy_mode == "automatic":
+                self.telegram_proxy_manager.reject_active_proxy(str(e_proxy))
+            self.telegram_manager = None
         except ValueError: # فقط برای تبدیل api_id_str به int
             self._log(f"خطا: API ID تلگرام باید یک عدد صحیح باشد (مقدار داده شده: '{api_id_str}'). TelegramManager ایجاد نشد.", constants.LOG_LEVEL_CRITICAL)
             self.telegram_manager = None
@@ -1057,10 +1063,8 @@ class LocalTranslatorApp(QMainWindow):
             self.telegram_user_info_signal.emit(False, "")
             QMessageBox.critical(self, "خطای احراز هویت تلگرام", str(e))
         except (ConnectionError, TelegramManagerError, ProxyError) as e_conn:
-            proxy_connection_failed = isinstance(e_conn, ProxyError) or (
-                isinstance(e_conn, ConnectionError)
-                and "too many sign-in attempts" not in str(e_conn).lower()
-            )
+            # Fail over only on a positively identified proxy transport failure.
+            proxy_connection_failed = isinstance(e_conn, ProxyError)
             if (
                 self.config_manager.get_telegram_proxy_mode() == "automatic"
                 and proxy_connection_failed
@@ -1864,7 +1868,7 @@ class LocalTranslatorApp(QMainWindow):
 
             # آماده‌سازی داده‌ها برای صف TranslationHandler (منطق موجود)
             # این payload ساختار یافته‌ای برای ورودی سرویس ترجمه Node.js است.
-            msg_txt_for_th_proc = f"{text_prefix_for_th}{original_text_for_user}"
+            msg_txt_for_th_proc = (\n                original_text_for_user\n                if self.translation_engine == "local"\n                else f"{text_prefix_for_th}{original_text_for_user}"\n            )
             data_for_th_q = {
                 'message_text_for_translator': msg_txt_for_th_proc, # متنی با پیشوند و ایموجی‌ها برای پردازش توسط مترجم
                 'raw_original_text_with_all_emojis': original_text_for_user, # متن اصلی خام برای استفاده‌های بعدی
@@ -2073,14 +2077,15 @@ class LocalTranslatorApp(QMainWindow):
                 pure_translation = response_from_node
                 self._log(f"[OutgoingDebug GUMID:{gumid}] pure_translation: '{pure_translation}'", constants.LOG_LEVEL_DEBUG)
 
-                # Re-process the original text to get leading/trailing emojis to add back to the translation
-                leading_emojis, core_text_val, trailing_emojis = utils.process_text_for_translation_state2(raw_original_text_from_user)
-                self._log(f"[OutgoingDebug GUMID:{gumid}] leading_emojis: '{leading_emojis}', core_text_val: '{core_text_val}', trailing_emojis: '{trailing_emojis}'", constants.LOG_LEVEL_DEBUG)
-
-                text_to_send_to_telegram_api = f"{leading_emojis}{pure_translation}{trailing_emojis}".strip()
+                if completed_msg_data_from_th.get("translation_provider") == "local":
+                    # Local worker already restored every protected emoji/token.
+                    text_to_send_to_telegram_api = pure_translation
+                else:
+                    # Preserve Gemini's existing boundary-emoji reconstruction.
+                    leading_emojis, core_text_val, trailing_emojis = utils.process_text_for_translation_state2(raw_original_text_from_user)
+                    self._log(f"[OutgoingDebug GUMID:{gumid}] leading_emojis: '{leading_emojis}', core_text_val: '{core_text_val}', trailing_emojis: '{trailing_emojis}'", constants.LOG_LEVEL_DEBUG)
+                    text_to_send_to_telegram_api = f"{leading_emojis}{pure_translation}{trailing_emojis}".strip()
                 self._log(f"[OutgoingDebug GUMID:{gumid}] text_to_send_to_telegram_api (intermediate): '{text_to_send_to_telegram_api}'", constants.LOG_LEVEL_DEBUG)
-
-                # Display the pure translation in the UI (or you could display text_to_send_telegram_api)
                 ui_translation_display_text = pure_translation
 
             # Handle other error statuses from Python TranslationHandler for outgoing messages
