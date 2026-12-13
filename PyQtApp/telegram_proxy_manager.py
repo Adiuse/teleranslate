@@ -1086,6 +1086,12 @@ class TelegramProxyManager(QObject):
             return
         self._api_hash = str(api_hash or "")
         if self._active_proxy and self._api_hash:
+            if (
+                self._thread is not None
+                and self._thread.isRunning()
+                and self._thread.mode == "probe"
+            ):
+                self._thread.cancel()
             self._health_generation += 1
             self._health_probe_due = False
             # A successful real Telegram connection starts a new consecutive-failure window.
