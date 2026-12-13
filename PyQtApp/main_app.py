@@ -124,8 +124,8 @@ class LocalTranslatorApp(QMainWindow):
         # 2. ایجاد پوشه‌های لازم
         self._create_necessary_directories()
 
-        self._log(f"مسیر فایل لاگ برنامه: {self.config_manager.get_log_filepath()}", constants.LOG_LEVEL_DEBUG)
-        self._log(f"مسیر پوشه داده‌های برنامه: {self.config_manager.get_data_dir()}", constants.LOG_LEVEL_DEBUG)
+        self._log("مسیر فایل Log برنامه تنظیم شد؛ مسیر خصوصی مخفی است.", constants.LOG_LEVEL_DEBUG)
+        self._log("پوشه داده‌های برنامه تنظیم شد؛ مسیر خصوصی مخفی است.", constants.LOG_LEVEL_DEBUG)
 
         # 3. مقداردهی اولیه DatabaseManager
         try:
@@ -2126,7 +2126,7 @@ class LocalTranslatorApp(QMainWindow):
                     constants.LOG_LEVEL_DEBUG,
                 )
 
-                if completed_msg_data_from_th.get("translation_provider") == "local":
+                if provider == "local":
                     # Local worker already restored every protected emoji/token.
                     text_to_send_to_telegram_api = pure_translation
                 else:
@@ -2876,14 +2876,14 @@ class LocalTranslatorApp(QMainWindow):
                 media_save_path = os.path.join(self.media_cache_dir, f"{local_fn_base}{file_ext}")
                 
                 downloaded_media_path = await self.telegram_manager.download_media_obj(telethon_msg_obj.media, media_save_path, thumb_flag=False)
-                if downloaded_media_path: self._log(f"مدیا GUMID {msg_payload_to_update['gumid']} در {downloaded_media_path} دانلود شد.", constants.LOG_LEVEL_INFO)
+                if downloaded_media_path: self._log(f"مدیا GUMID {msg_payload_to_update['gumid']} با موفقیت دانلود شد؛ مسیر مخفی است.", constants.LOG_LEVEL_INFO)
                 
                 # دانلود Thumbnail
                 # ... (منطق دانلود thumbnail مانند قبل) ...
                 if media_type_detected in [constants.MEDIA_TYPE_PHOTO, constants.MEDIA_TYPE_VIDEO]: # مثال
                     thumb_save_path = os.path.join(self.media_cache_dir, f"{local_fn_base}_thumb.jpg")
                     downloaded_thumb_path = await self.telegram_manager.download_media_obj(telethon_msg_obj.media, thumb_save_path, thumb_flag=True)
-                    if downloaded_thumb_path: self._log(f"تامبنیل GUMID {msg_payload_to_update['gumid']} در {downloaded_thumb_path} دانلود شد.", constants.LOG_LEVEL_INFO)
+                    if downloaded_thumb_path: self._log(f"تامبنیل GUMID {msg_payload_to_update['gumid']} با موفقیت دانلود شد؛ مسیر مخفی است.", constants.LOG_LEVEL_INFO)
 
         except Exception as e_media_dl:
             self._log(f"خطا در دانلود/پردازش مدیا GUMID {msg_payload_to_update['gumid']}: {e_media_dl}", constants.LOG_LEVEL_ERROR)
