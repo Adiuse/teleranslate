@@ -8,7 +8,7 @@ import re
 _SECRET_ASSIGNMENT = re.compile(
     r"""(?ix)
     \b(
-        api[_ -]?hash|api[_ -]?key|password|passwd|secret|
+        api[_ -]?hash|api[_ -]?key|client[_ -]?secret|password|passwd|secret|key|signature|sig|cookie|csrf|
         access[_ -]?token|refresh[_ -]?token|token|
         authorization|phone(?:[_ -]?number)?|
         session(?:[_ -]?(?:name|string|key))?|bot[_ -]?token
