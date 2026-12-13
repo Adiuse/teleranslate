@@ -130,7 +130,7 @@ _NUMBER_PATTERN = re.compile(
     r"(?<![A-Za-z0-9_])\d+(?:[.,:/-]\d+)*(?![A-Za-z0-9_])"
 )
 _LINE_BREAK_PATTERN = re.compile(r"\r\n|\r|\n")
-_EMOJI_BASE = r"[\U0001F300-\U0001FAFF\u2600-\u27BF]"
+_EMOJI_BASE = r"[\u00A9\u00AE\u203C\u2049\u2122\u2139\u2194-\u21FF\u2300-\u23FF\u24C2\u25AA-\u27BF\U0001F300-\U0001FAFF]"
 _EMOJI_COMPONENT = rf"{_EMOJI_BASE}(?:\uFE0F|\uFE0E)?[\U0001F3FB-\U0001F3FF]?"
 _EMOJI_PATTERN = re.compile(
     r"(?:"
