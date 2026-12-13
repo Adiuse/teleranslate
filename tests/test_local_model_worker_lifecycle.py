@@ -37,7 +37,7 @@ class FakeLlama:
         return [1, 2, 3, 4]
 
     def create_chat_completion(self, **kwargs):
-        self.stream = FakeStream(self)
+        self.stream = FakeStream(self.worker)
         return self.stream
 
     def close(self):
