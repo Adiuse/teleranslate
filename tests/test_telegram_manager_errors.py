@@ -34,11 +34,21 @@ class FakePhoneCodeExpiredError(errors.RPCError):
         super().__init__(None, "PHONE_CODE_EXPIRED")
 
 
+class FakeSessionPasswordNeededError(errors.RPCError):
+    def __init__(self):
+        super().__init__(None, "SESSION_PASSWORD_NEEDED")
+
+
+class FakePasswordHashInvalidError(errors.RPCError):
+    def __init__(self):
+        super().__init__(None, "PASSWORD_HASH_INVALID")
+
+
 class FakeClient:
     def __init__(self, connect_error=None, request_error=None, sign_in_error=None):
         self.connect_error = connect_error
         self.request_error = request_error
-        self.sign_in_error = sign_in_error
+        self.sign_in_errors = [sign_in_error] if sign_in_error else []
         self.connected = False
 
     async def connect(self):
@@ -57,8 +67,8 @@ class FakeClient:
             raise self.request_error
 
     async def sign_in(self, **kwargs):
-        if self.sign_in_error:
-            raise self.sign_in_error
+        if self.sign_in_errors:
+            raise self.sign_in_errors.pop(0)
 
     async def get_me(self):
         return None
@@ -121,6 +131,26 @@ class TelegramManagerErrorClassificationTests(unittest.IsolatedAsyncioTestCase):
             )
             with self.assertRaises(AuthenticationError):
                 await manager.connect(phone_code_callback=provide_code)
+
+    async def test_invalid_two_factor_password_is_authentication_error(self):
+        async def provide_code():
+            return "12345"
+
+        async def provide_password():
+            return "incorrect-password"
+
+        client = FakeClient(
+            sign_in_error=FakeSessionPasswordNeededError()
+        )
+        client.sign_in_errors.append(FakePasswordHashInvalidError())
+        with patch.object(errors, "SessionPasswordNeededError", FakeSessionPasswordNeededError, create=True):
+            with patch.object(errors, "PasswordHashInvalidError", FakePasswordHashInvalidError, create=True):
+                manager = self.make_manager(client)
+                with self.assertRaises(AuthenticationError):
+                    await manager.connect(
+                        phone_code_callback=provide_code,
+                        password_callback=provide_password,
+                    )
 
     async def test_missing_auth_callback_is_authentication_error(self):
         manager = self.make_manager(FakeClient())
