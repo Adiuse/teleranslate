@@ -131,7 +131,7 @@ def segment_text_and_emojis(text: str) -> List[Dict[str, any]]:
             # تبدیل به فرمت مشابه emoji_list
             emoji_matches = [{'emoji':em.chars, 'match_start':em.location[0], 'match_end':em.location[1]} for em in emoji_matches if em.type == emoji.EmojiType.EMOJI]
         except Exception as e_emoji_analyze:
-            print(f"UTILS_EMOJI_ERROR: Could not segment emojis using emoji.emoji_list or emoji.analyze: {e_emoji_analyze}")
+            print(sanitize_log_message(f"UTILS_EMOJI_ERROR: Could not segment emojis: {type(e_emoji_analyze).__name__}"))
             # در صورت بروز خطا، متن را به عنوان یک سگمنت بدون ایموجی برگردان
             return [{'value': text, 'is_emoji': False, 'original_index': 0}]
 
