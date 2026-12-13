@@ -38,6 +38,12 @@ class SensitiveLogRedactionTests(unittest.TestCase):
         self.assertNotIn("C:\\Users\\Alice\\cache", redacted)
         self.assertIn("https://example.com/a/b", redacted)
 
+    def test_redacts_chat_slugs_message_numbers_and_persian_telegram_ids(self):
+        message = "chat info 123456 chat-1 message 987654 شناسه تلگرامی 555666"
+        redacted = sanitize_log_message(message)
+        for identifier in ("123456", "chat-1", "987654", "555666"):
+            self.assertNotIn(identifier, redacted)
+
     def test_caps_unbounded_log_payloads(self):
         redacted = sanitize_log_message("x" * 5000)
         self.assertLessEqual(len(redacted), 4020)
