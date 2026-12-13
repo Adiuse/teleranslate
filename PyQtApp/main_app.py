@@ -113,6 +113,10 @@ class LocalTranslatorApp(QMainWindow):
 
         self._close_confirmed = False
         self._close_pending = False
+        self._telegram_connect_in_progress = False
+        self._telegram_disconnect_in_progress = False
+        self._telegram_disconnect_complete = False
+        self._pending_auto_proxy_endpoint = None
 
         self._log(f"برنامه {constants.APP_NAME} (v{constants.APP_VERSION}) شروع به کار کرد.", constants.LOG_LEVEL_APP_LIFECYCLE)
 
@@ -370,7 +374,17 @@ class LocalTranslatorApp(QMainWindow):
 
     @pyqtSlot(dict)
     def _handle_auto_proxy_selected(self, endpoint: dict):
-        if self.config_manager.get_telegram_proxy_mode() != "automatic":
+        if (
+            self.config_manager.get_telegram_proxy_mode() != "automatic"
+            or self._close_pending
+            or self._telegram_reconfiguration_pending
+        ):
+            return
+        if self._telegram_connect_in_progress or self._telegram_disconnect_in_progress:
+            self._pending_auto_proxy_endpoint = dict(endpoint)
+            self.telegram_connection_status_signal.emit(
+                "پروکسی جدید انتخاب شد؛ پس از پایان عملیات فعلی تلگرام اعمال می‌شود."
+            )
             return
         if self.telegram_manager and self.telegram_manager.is_connected():
             self._auto_proxy_connect_pending = True
@@ -388,7 +402,7 @@ class LocalTranslatorApp(QMainWindow):
         previous = self.telegram_manager
         if previous is not None:
             try:
-                await previous.disconnect()
+                await self._disconnect_telegram_manager_safely(previous)
             except Exception as error:
                 self._auto_proxy_connect_pending = False
                 self._auto_proxy_reconnect_pending = False
@@ -415,7 +429,7 @@ class LocalTranslatorApp(QMainWindow):
         previous = self.telegram_manager
         if previous is not None:
             try:
-                await previous.disconnect()
+                await self._disconnect_telegram_manager_safely(previous)
             except Exception as error:
                 self._auto_proxy_connect_pending = False
                 self._auto_proxy_reconnect_pending = False
@@ -446,7 +460,7 @@ class LocalTranslatorApp(QMainWindow):
         previous = self.telegram_manager
         if previous is not None:
             try:
-                await previous.disconnect()
+                await self._disconnect_telegram_manager_safely(previous)
             except Exception as error:
                 self.telegram_connection_status_signal.emit(
                     "نشست قبلی بسته نشد؛ اتصال با پروکسی جدید شروع نشد."
@@ -477,18 +491,30 @@ class LocalTranslatorApp(QMainWindow):
 
     @pyqtSlot(dict)
     def _handle_auto_proxy_failover_requested(self, failed_endpoint: dict):
-        if self.config_manager.get_telegram_proxy_mode() != "automatic":
+        if (
+            self.config_manager.get_telegram_proxy_mode() != "automatic"
+            or self._close_pending
+            or self._telegram_reconfiguration_pending
+        ):
+            return
+        if self._telegram_connect_in_progress or self._telegram_disconnect_in_progress:
+            QTimer.singleShot(
+                250,
+                lambda endpoint=dict(failed_endpoint): self._handle_auto_proxy_failover_requested(endpoint),
+            )
             return
         self._auto_proxy_connect_pending = True
         self._auto_proxy_reconnect_pending = True
         asyncio.create_task(self._disconnect_and_scan_auto_proxy())
 
     async def _disconnect_and_scan_auto_proxy(self):
+        if self._close_pending or self._telegram_reconfiguration_pending:
+            return
         self.telegram_proxy_manager.stop_health_monitor()
         previous = self.telegram_manager
         if previous is not None:
             try:
-                await previous.disconnect()
+                await self._disconnect_telegram_manager_safely(previous)
             except Exception as error:
                 self._auto_proxy_connect_pending = False
                 self._auto_proxy_reconnect_pending = False
@@ -505,6 +531,8 @@ class LocalTranslatorApp(QMainWindow):
         self.telegram_proxy_manager.refresh_proxies(api_id, api_hash, queue_if_busy=True)
 
     async def _handle_auto_proxy_connection_failure(self, error):
+        if self._close_pending or self._telegram_reconfiguration_pending:
+            return
         self._log(
             f"پروکسی منتخب در اتصال واقعی Telethon رد شد: {type(error).__name__}: {error}",
             constants.LOG_LEVEL_WARN,
@@ -513,7 +541,7 @@ class LocalTranslatorApp(QMainWindow):
         previous = self.telegram_manager
         if previous is not None:
             try:
-                await previous.disconnect()
+                await self._disconnect_telegram_manager_safely(previous)
             except Exception as disconnect_error:
                 self._auto_proxy_connect_pending = False
                 self.telegram_connection_status_signal.emit(
@@ -833,6 +861,13 @@ class LocalTranslatorApp(QMainWindow):
     # در حالت Automatic، انتخاب، تأیید اتصال واقعی و failover نیز از همین مسیر هماهنگ می‌شوند.
     @pyqtSlot()
     def _handle_connect_disconnect_telegram(self):
+        if self._telegram_connect_in_progress or self._telegram_disconnect_in_progress:
+            self.telegram_connection_status_signal.emit(
+                "یک عملیات اتصال یا قطع اتصال تلگرام در حال انجام است؛ از اجرای هم‌زمان جلوگیری شد."
+            )
+            return
+        if self._close_pending:
+            return
         if self._telegram_reconfiguration_pending:
             self.telegram_connection_status_signal.emit("در حال اعمال تنظیمات جدید تلگرام؛ کمی صبر کنید.")
             return
@@ -887,7 +922,48 @@ class LocalTranslatorApp(QMainWindow):
             self.telegram_connection_status_signal.emit("در حال اتصال...")
             asyncio.create_task(self._connect_to_telegram_async())
 
+    async def _disconnect_telegram_manager_safely(self, manager):
+        """Serialize access to the persistent Telethon session while closing it."""
+        if manager is None:
+            return
+        if self._telegram_disconnect_in_progress:
+            raise TelegramManagerError(
+                "A Telegram session close is already in progress; refusing a concurrent close."
+            )
+        self._telegram_disconnect_in_progress = True
+        try:
+            await manager.disconnect()
+        finally:
+            self._telegram_disconnect_in_progress = False
+            if self._pending_auto_proxy_endpoint and not self._close_pending and not self._telegram_reconfiguration_pending:
+                endpoint = self._pending_auto_proxy_endpoint
+                self._pending_auto_proxy_endpoint = None
+                QTimer.singleShot(
+                    0,
+                    lambda endpoint=endpoint: self._handle_auto_proxy_selected(endpoint),
+                )
+            if self._close_pending:
+                QTimer.singleShot(0, self.close)
+
     async def _disconnect_from_telegram_async(self):
+        if self._telegram_disconnect_in_progress:
+            return
+        self._telegram_disconnect_in_progress = True
+        try:
+            await self._perform_telegram_disconnect_async()
+        finally:
+            self._telegram_disconnect_in_progress = False
+            if self._pending_auto_proxy_endpoint and not self._close_pending and not self._telegram_reconfiguration_pending:
+                endpoint = self._pending_auto_proxy_endpoint
+                self._pending_auto_proxy_endpoint = None
+                QTimer.singleShot(
+                    0,
+                    lambda endpoint=endpoint: self._handle_auto_proxy_selected(endpoint),
+                )
+            if self._close_pending:
+                QTimer.singleShot(0, self.close)
+
+    async def _perform_telegram_disconnect_async(self):
         if self.telegram_proxy_manager:
             self.telegram_proxy_manager.stop_health_monitor()
         if self.telegram_manager:
@@ -914,6 +990,29 @@ class LocalTranslatorApp(QMainWindow):
 
 
     async def _connect_to_telegram_async(self, auto_proxy_attempt: bool = False):
+        if self._telegram_connect_in_progress or self._telegram_disconnect_in_progress:
+            self.telegram_connection_status_signal.emit(
+                "اتصال یا قطع اتصال دیگری در حال انجام است؛ درخواست تکراری نادیده گرفته شد."
+            )
+            return False
+        if self._close_pending or self._telegram_reconfiguration_pending:
+            return False
+        self._telegram_connect_in_progress = True
+        try:
+            return await self._perform_telegram_connect_async(auto_proxy_attempt)
+        finally:
+            self._telegram_connect_in_progress = False
+            if self._pending_auto_proxy_endpoint and not self._close_pending and not self._telegram_reconfiguration_pending:
+                endpoint = self._pending_auto_proxy_endpoint
+                self._pending_auto_proxy_endpoint = None
+                QTimer.singleShot(
+                    0,
+                    lambda endpoint=endpoint: self._handle_auto_proxy_selected(endpoint),
+                )
+            if self._close_pending:
+                QTimer.singleShot(0, self.close)
+
+    async def _perform_telegram_connect_async(self, auto_proxy_attempt: bool = False):
         if not self.telegram_manager:
             self.telegram_connection_status_signal.emit("مدیر تلگرام نامعتبر")
             self.telegram_user_info_signal.emit(False, "")
@@ -958,9 +1057,13 @@ class LocalTranslatorApp(QMainWindow):
             self.telegram_user_info_signal.emit(False, "")
             QMessageBox.critical(self, "خطای احراز هویت تلگرام", str(e))
         except (ConnectionError, TelegramManagerError, ProxyError) as e_conn:
+            proxy_connection_failed = isinstance(e_conn, ProxyError) or (
+                isinstance(e_conn, ConnectionError)
+                and "too many sign-in attempts" not in str(e_conn).lower()
+            )
             if (
                 self.config_manager.get_telegram_proxy_mode() == "automatic"
-                and isinstance(e_conn, ProxyError)
+                and proxy_connection_failed
                 and self.telegram_proxy_manager.get_active_proxy()
             ):
                 asyncio.create_task(self._handle_auto_proxy_connection_failure(e_conn))
@@ -1729,7 +1832,9 @@ class LocalTranslatorApp(QMainWindow):
                                             if len(original_text_for_user.splitlines()) <= constants.OUTGOING_MESSAGE_HIGH_PRIORITY_MAX_LINES
                                             else TranslationHandler.PATH_KEY_OUTGOING_LOW)
                 text_prefix_for_th = constants.TRANSLATOR_OUTGOING_PREFIX
-                target_lang_for_th = self.config_manager.get_target_lang_for_outgoing()
+                target_lang_for_th = self.config_manager.get_target_lang_for_outgoing(
+                    "zh" if self.translation_engine == "local" else "en"
+                )
 
             elif direction_key == "INCOMING_LIVE_ACTIVE_CHAT":
                  # منطق برای پیام‌های ورودی زنده در چت فعال
@@ -2259,6 +2364,7 @@ class LocalTranslatorApp(QMainWindow):
             config_manager=self.config_manager,
             parent=self,
             proxy_controller=self.telegram_proxy_manager,
+            translation_engine=self.translation_engine,
         )
         # قطع اتصال سیگنال قبلی (اگر وجود داشته باشد) برای جلوگیری از چندبار اتصال
         try:
@@ -2330,7 +2436,7 @@ class LocalTranslatorApp(QMainWindow):
     ):
         try:
             if previous_manager is not None:
-                await previous_manager.disconnect()
+                await self._disconnect_telegram_manager_safely(previous_manager)
         except Exception as error:
             self.telegram_manager = previous_manager
             self._telegram_reconfiguration_pending = False
@@ -2341,6 +2447,9 @@ class LocalTranslatorApp(QMainWindow):
                 f"قطع نشست قبلی هنگام اعمال تنظیمات ناموفق بود: {type(error).__name__}",
                 constants.LOG_LEVEL_ERROR,
             )
+            if self._close_pending:
+                QTimer.singleShot(0, self.close)
+                return
             QMessageBox.critical(
                 self,
                 "خطا در اعمال تنظیمات تلگرام",
@@ -2351,6 +2460,9 @@ class LocalTranslatorApp(QMainWindow):
         self.telegram_manager = None
         self._initialize_telegram_manager()
         self._telegram_reconfiguration_pending = False
+        if self._close_pending:
+            QTimer.singleShot(0, self.close)
+            return
 
         if self.telegram_manager:
             self._log("TelegramManager با تنظیمات جدید مقداردهی اولیه شد.", constants.LOG_LEVEL_INFO)
@@ -2490,22 +2602,37 @@ class LocalTranslatorApp(QMainWindow):
             event.ignore()
             return
 
-        # 3. قطع اتصال تلگرام (اگر متصل است)
-        if self.telegram_manager and self.telegram_manager.is_connected():
-            self._log("قطع اتصال از تلگرام هنگام خروج...", constants.LOG_LEVEL_INFO)
-            try:
-                # تلاش برای اجرای عملیات آسنکرون در حلقه رویدادی که هنوز ممکن است فعال باشد
-                loop = asyncio.get_event_loop()
-                if loop.is_running():
-                    # اجرای تسک قطع اتصال و عدم انتظار برای آن (چون برنامه در حال بسته شدن است)
-                    asyncio.ensure_future(self.telegram_manager.disconnect(), loop=loop)
-                    self._log("دستور قطع اتصال تلگرام به صورت آسنکرون ارسال شد.", constants.LOG_LEVEL_DEBUG)
-                    # یک انتظار بسیار کوتاه برای دادن شانس به تسک برای شروع (اختیاری)
-                    # loop.run_until_complete(asyncio.sleep(0.1)) # این ممکن است در closeEvent مشکل‌ساز باشد
-                else:
-                    self._log("حلقه asyncio فعال نیست، قطع اتصال تلگرام ممکن است به طور کامل انجام نشود.", constants.LOG_LEVEL_WARN)
-            except Exception as e_tg_disc_exit:
-                self._log(f"خطا در هنگام ارسال دستور قطع اتصال از تلگرام در زمان خروج: {e_tg_disc_exit}", constants.LOG_LEVEL_ERROR)
+        # Settings reconfiguration owns the previous session until it finishes.
+        if self._telegram_reconfiguration_pending:
+            self._close_pending = True
+            self.setEnabled(False)
+            self.statusBar().showMessage(
+                "در حال اعمال تنظیمات تلگرام؛ برنامه پس از پایان امن آن بسته می‌شود."
+            )
+            event.ignore()
+            return
+
+        # 3. اتصال/session تلگرام باید پیش از بسته‌شدن DB واقعاً بسته شود.
+        if self._telegram_connect_in_progress or self._telegram_disconnect_in_progress:
+            self._close_pending = True
+            self.setEnabled(False)
+            self.statusBar().showMessage(
+                "عملیات تلگرام در حال پایان است؛ برنامه پس از اتمام امن آن بسته می‌شود."
+            )
+            event.ignore()
+            return
+
+        if (
+            self.telegram_manager
+            and getattr(self.telegram_manager, "client", None) is not None
+            and not self._telegram_disconnect_complete
+        ):
+            self._close_pending = True
+            self.setEnabled(False)
+            self.statusBar().showMessage("در حال بستن امن نشست تلگرام...")
+            event.ignore()
+            asyncio.create_task(self._disconnect_telegram_before_close())
+            return
 
         # 3. بستن اتصال دیتابیس
         if self.db_manager:
@@ -2519,6 +2646,33 @@ class LocalTranslatorApp(QMainWindow):
         self._log("پاکسازی منابع کامل شد. برنامه اکنون بسته می‌شود.", constants.LOG_LEVEL_APP_LIFECYCLE)
         event.accept() # پذیرش رویداد بسته شدن و خروج از برنامه
     # *********************************************************************************
+
+    async def _disconnect_telegram_before_close(self):
+        manager = self.telegram_manager
+        try:
+            if manager is not None:
+                self._telegram_disconnect_in_progress = True
+                await manager.disconnect()
+            self._telegram_disconnect_complete = True
+        except Exception as error:
+            self._log(
+                f"بستن نشست تلگرام هنگام خروج ناموفق بود: {type(error).__name__}: {error}",
+                constants.LOG_LEVEL_ERROR,
+            )
+            self._close_pending = False
+            self.setEnabled(True)
+            QMessageBox.critical(
+                self,
+                "بستن نشست تلگرام ناموفق بود",
+                "نشست تلگرام به‌طور امن بسته نشد؛ برنامه باز می‌ماند تا دوباره تلاش کنید.\n"
+                f"جزئیات: {error}",
+            )
+            return
+        finally:
+            self._telegram_disconnect_in_progress = False
+
+        self._close_pending = False
+        QTimer.singleShot(0, self.close)
 
     @pyqtSlot()
     def _resume_close_after_proxy_shutdown(self):

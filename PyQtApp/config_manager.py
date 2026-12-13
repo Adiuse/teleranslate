@@ -255,8 +255,9 @@ class ConfigManager:
         return self.get_setting("TranslatorURLs", "OutgoingLowPriority", constants.DEFAULT_TRANS_URL_OUTGOING_LOW, str)
 
     # --- Getters/Setters برای تنظیمات ترجمه عمومی ---
-    def get_target_lang_for_outgoing(self) -> str:
-        return self.get_setting("Translation", "target_lang_outgoing", "en", str) # مثال پیش‌فرض "en"
+    def get_target_lang_for_outgoing(self, default_language: str = "en") -> str:
+        """Return the configured outgoing target, with an engine-aware default."""
+        return self.get_setting("Translation", "target_lang_outgoing", default_language, str)
 
     def set_target_lang_for_outgoing(self, value: str):
         self.set_setting("Translation", "target_lang_outgoing", value)

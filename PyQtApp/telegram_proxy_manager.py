@@ -335,12 +335,24 @@ def probe_telegram_proxy(
 
 class _SameHostRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, request, response, code, message, headers, new_url):
-        target = urlsplit(new_url)
-        if target.scheme.lower() != "https" or target.hostname != "raw.githubusercontent.com":
+        try:
+            target = urlsplit(new_url)
+            target_port = target.port
+        except ValueError:
+            target = None
+            target_port = -1
+        if (
+            target is None
+            or target.scheme.lower() != "https"
+            or target.hostname != "raw.githubusercontent.com"
+            or target.username
+            or target.password
+            or target_port not in (None, 443)
+        ):
             raise urllib.error.HTTPError(
                 new_url,
                 code,
-                "Cross-host redirects are not allowed for proxy source downloads.",
+                "Cross-host or insecure proxy-source redirect blocked.",
                 headers,
                 None,
             )
@@ -650,9 +662,10 @@ class TelegramProxyManager(QObject):
             self.logger_callback(f"[TelegramProxyManager] {message}", level)
 
     def _start_thread(self, thread: ProxyOperationThread):
-        if self._shutdown_requested:
-            return False
-        if self.is_busy:
+        if self._shutdown_requested or self.is_busy:
+            # A constructed-but-never-started QThread is still a QObject child.
+            # Schedule it for deletion to avoid leaks after repeated UI clicks.
+            thread.deleteLater()
             return False
         self._thread = thread
         thread.status_changed.connect(self._set_status)
@@ -777,6 +790,8 @@ class TelegramProxyManager(QObject):
         return endpoint
 
     def start_health_monitor(self, api_id: int | str, api_hash: str):
+        if self._shutdown_requested:
+            return
         try:
             self._api_id = int(api_id)
         except (TypeError, ValueError):
@@ -923,7 +938,9 @@ class TelegramProxyManager(QObject):
 
     @pyqtSlot(bool, str)
     def _handle_probe_completed(self, healthy: bool, detail: str):
-        if self._shutdown_requested:
+        # A probe may finish after the user disconnected or settings changed.
+        # Ignore that stale result once the health monitor has been stopped.
+        if self._shutdown_requested or not self._health_timer.isActive():
             return
         self._last_health_check = datetime.now(timezone.utc).isoformat()
         self.config_manager.set_telegram_proxy_last_health_check(self._last_health_check)

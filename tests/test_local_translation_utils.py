@@ -28,6 +28,7 @@ class LocalTranslationUtilsTests(unittest.TestCase):
         self.assertTrue(is_simplified_chinese_language_code("zh"))
         self.assertTrue(is_simplified_chinese_language_code("zh-CN"))
         self.assertTrue(is_simplified_chinese_language_code("zh-Hans"))
+        self.assertTrue(is_simplified_chinese_language_code("zh-Hans-CN"))
         self.assertFalse(is_simplified_chinese_language_code("zh-TW"))
 
     def test_protected_translation_tokens_round_trip(self):
@@ -40,6 +41,24 @@ class LocalTranslationUtilsTests(unittest.TestCase):
         self.assertNotIn("https://example.com/a?id=42", protected)
         self.assertNotIn("@user", protected)
         self.assertNotIn("2026-12-12", protected)
+        self.assertEqual(restore_translation_tokens(protected, tokens), source)
+
+    def test_markdown_and_quote_formatting_are_protected(self):
+        source = (
+            '**bold** _italic_ ~~strike~~ ||spoiler|| "quoted" «متن»\n'
+            '- item\n'
+            '> block quote\n'
+            '1. numbered item\n'
+            'identifier_with_underscores'
+        )
+        protected, tokens = protect_translation_tokens(source)
+        self.assertTrue(tokens)
+        self.assertNotIn("**", protected)
+        self.assertNotIn("~~", protected)
+        self.assertNotIn("||", protected)
+        self.assertNotIn("- ", protected)
+        self.assertNotIn("> ", protected)
+        self.assertNotIn("1. ", protected)
         self.assertEqual(restore_translation_tokens(protected, tokens), source)
 
     def test_protected_translation_tokens_reject_missing_marker(self):

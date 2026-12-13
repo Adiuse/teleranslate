@@ -16,10 +16,19 @@ from ..telegram_proxy_manager import validate_proxy_sources
 class SettingsDialog(QDialog):
     settings_saved_signal = pyqtSignal()
 
-    def __init__(self, config_manager, parent=None, proxy_controller=None):
+    def __init__(
+        self,
+        config_manager,
+        parent=None,
+        proxy_controller=None,
+        translation_engine="gemini",
+    ):
         super().__init__(parent)
         self.config_manager = config_manager
         self.proxy_controller = proxy_controller
+        self.translation_engine = (translation_engine or "gemini").strip().lower()
+        if self.translation_engine not in {"gemini", "local"}:
+            raise ValueError(f"Unknown translation engine: {translation_engine}")
         self._init_ui()
         self._load_settings()
 
@@ -47,7 +56,7 @@ class SettingsDialog(QDialog):
         translation_options_form_layout = QFormLayout(translation_options_group)
 
         self.target_lang_edit = QLineEdit()
-        self.target_lang_edit.setPlaceholderText("مثلا tr, en، یا خالی برای عدم ترجمه")
+        self.target_lang_edit.setPlaceholderText("مثلاً zh، fa، en یا کد زبان دلخواه")
         translation_options_form_layout.addRow("کد زبان مقصد (پیام‌های خروجی):", self.target_lang_edit)
 
         self.translate_outgoing_checkbox = QCheckBox("ترجمه پیام‌های خروجی من فعال باشد")
@@ -240,7 +249,10 @@ class SettingsDialog(QDialog):
         self.data_dir_edit.setText(self.config_manager.get_data_dir())
         
         # تنظیمات ترجمه عمومی
-        self.target_lang_edit.setText(self.config_manager.get_target_lang_for_outgoing())
+        default_outgoing_language = "zh" if self.translation_engine == "local" else "en"
+        self.target_lang_edit.setText(
+            self.config_manager.get_target_lang_for_outgoing(default_outgoing_language)
+        )
         self.translate_outgoing_checkbox.setChecked(self.config_manager.get_translate_outgoing_enabled())
 
         # تنظیمات سرویس ترجمه Node.js و مرورگر
@@ -425,47 +437,49 @@ class SettingsDialog(QDialog):
         if lang_out and not (len(lang_out) == 2 or (len(lang_out) == 5 and lang_out[2] == '-')): # مثال: en, en-US
             return False, "کد زبان مقصد پیام‌های خروجی نامعتبر است (مثال: en, pt-BR، یا خالی بگذارید)."
 
-        # اعتبارسنجی برای تنظیمات سرویس ترجمه
-        ws_uri = settings_data["websocket_uri"]
-        if not (ws_uri.startswith("ws://") or ws_uri.startswith("wss://")):
-            return False, "آدرس WebSocket سرویس ترجمه باید با ws:// یا wss:// شروع شود."
-        
-        # node_exec = settings_data["node_executable_path"] # اگر خالی باشد، یعنی از PATH استفاده می‌شود، که معمولاً مشکلی نیست.
-        # if node_exec and not os.path.isfile(node_exec):
-        #     return False, f"مسیر فایل اجرایی Node.js نامعتبر است: {node_exec}"
+        # Local mode must not depend on Node.js, Chrome or Gemini URL settings.
+        if self.translation_engine == "gemini":
+            # اعتبارسنجی برای تنظیمات سرویس ترجمه
+            ws_uri = settings_data["websocket_uri"]
+            if not (ws_uri.startswith("ws://") or ws_uri.startswith("wss://")):
+                return False, "آدرس WebSocket سرویس ترجمه باید با ws:// یا wss:// شروع شود."
+            
+            # node_exec = settings_data["node_executable_path"] # اگر خالی باشد، یعنی از PATH استفاده می‌شود، که معمولاً مشکلی نیست.
+            # if node_exec and not os.path.isfile(node_exec):
+            #     return False, f"مسیر فایل اجرایی Node.js نامعتبر است: {node_exec}"
 
-        node_script = settings_data["node_script_path"]
-        if not node_script or not os.path.isfile(node_script) or not node_script.lower().endswith(".js"):
-            return False, f"مسیر اسکریپت سرویس Node.js نامعتبر است یا فایل .js نیست: {node_script}"
+            node_script = settings_data["node_script_path"]
+            if not node_script or not os.path.isfile(node_script) or not node_script.lower().endswith(".js"):
+                return False, f"مسیر اسکریپت سرویس Node.js نامعتبر است یا فایل .js نیست: {node_script}"
 
-        # chrome_exec = settings_data["chrome_executable_path"] # اگر خالی باشد، کاربر باید دستی تنظیم کند یا پیش‌فرض معتبر باشد
-        # if not chrome_exec or not os.path.isfile(chrome_exec):
-        #     return False, f"مسیر فایل اجرایی Google Chrome نامعتبر است: {chrome_exec}"
+            # chrome_exec = settings_data["chrome_executable_path"] # اگر خالی باشد، کاربر باید دستی تنظیم کند یا پیش‌فرض معتبر باشد
+            # if not chrome_exec or not os.path.isfile(chrome_exec):
+            #     return False, f"مسیر فایل اجرایی Google Chrome نامعتبر است: {chrome_exec}"
 
-        # chrome_profile = settings_data["chrome_user_data_dir"] # اگر خالی باشد، Puppeteer ممکن است پروفایل موقت ایجاد کند یا خطا دهد
-        # if not chrome_profile or not os.path.isdir(chrome_profile): # باید پوشه باشد
-        #    return False, f"مسیر پوشه پروفایل Chrome نامعتبر است یا وجود ندارد: {chrome_profile}"
+            # chrome_profile = settings_data["chrome_user_data_dir"] # اگر خالی باشد، Puppeteer ممکن است پروفایل موقت ایجاد کند یا خطا دهد
+            # if not chrome_profile or not os.path.isdir(chrome_profile): # باید پوشه باشد
+            #    return False, f"مسیر پوشه پروفایل Chrome نامعتبر است یا وجود ندارد: {chrome_profile}"
 
-        # 4. (اختیاری) اعتبارسنجی (در _validate_inputs)
-        profile_dir = settings_data["chrome_profile_directory"]
-        if profile_dir and not profile_dir.lower().startswith("profile "):
-            # Allow "Default" as a valid profile name too
-            if profile_dir.lower() != "default":
-                return False, "نام پوشه پروفایل باید با 'Profile ' شروع شود (مثلاً: Profile 8) یا 'Default' باشد."
+            # 4. (اختیاری) اعتبارسنجی (در _validate_inputs)
+            profile_dir = settings_data["chrome_profile_directory"]
+            if profile_dir and not profile_dir.lower().startswith("profile "):
+                # Allow "Default" as a valid profile name too
+                if profile_dir.lower() != "default":
+                    return False, "نام پوشه پروفایل باید با 'Profile ' شروع شود (مثلاً: Profile 8) یا 'Default' باشد."
 
 
-        # اعتبارسنجی URLهای مترجم (فقط پیشوند http/https)
-        url_fields = [
-            ("incoming_high_priority_gemini_url", "URL مترجم (ورودی - بالا)"),
-            ("incoming_low_priority_gemini_url", "URL مترجم (ورودی - پایین)"),
-            ("outgoing_high_priority_gemini_url", "URL مترجم (خروجی - بالا)"),
-            ("outgoing_low_priority_gemini_url", "URL مترجم (خروجی - پایین)"),
-        ]
-        for key, label in url_fields:
-            value = settings_data[key]
-            if value and not (value.startswith("http://") or value.startswith("https://")):
-                return False, f"{label} باید با http:// یا https:// شروع شود."
-        
+            # اعتبارسنجی URLهای مترجم (فقط پیشوند http/https)
+            url_fields = [
+                ("incoming_high_priority_gemini_url", "URL مترجم (ورودی - بالا)"),
+                ("incoming_low_priority_gemini_url", "URL مترجم (ورودی - پایین)"),
+                ("outgoing_high_priority_gemini_url", "URL مترجم (خروجی - بالا)"),
+                ("outgoing_low_priority_gemini_url", "URL مترجم (خروجی - پایین)"),
+            ]
+            for key, label in url_fields:
+                value = settings_data[key]
+                if value and not (value.startswith("http://") or value.startswith("https://")):
+                    return False, f"{label} باید با http:// یا https:// شروع شود."
+            
         # حذف اعتبارسنجی مسیرهای اسکریپت قدیمی
 
         # اعتبارسنجی تنظیمات تلگرام (بدون تغییر)

@@ -20,6 +20,7 @@ from ..utils import process_text_for_translation_state2
 from ..text_processors import remove_persian_chars # <--- تغییر: ایمپورت فانکشن جدید
 from .local_model_worker import LocalModelWorker
 from .local_translation_utils import is_persian_language_code
+from .translation_queue import pop_next_translation_request
 
 LOG_PREFIX_HANDLER = "[TranslationHandler]"
 
@@ -38,6 +39,7 @@ class TranslationHandler(QObject):
     PATH_KEY_INCOMING_LOW = "INCOMING_LOW"
     PATH_KEY_OUTGOING_HIGH = "OUTGOING_HIGH"
     PATH_KEY_OUTGOING_LOW = "OUTGOING_LOW"
+    HIGH_PRIORITY_PATH_KEYS = frozenset({PATH_KEY_INCOMING_HIGH, PATH_KEY_OUTGOING_HIGH})
 
     def __init__(self, config_manager, db_manager, parent=None, engine="gemini"):
         super().__init__(parent)
@@ -369,11 +371,13 @@ class TranslationHandler(QObject):
         )
 
     def _on_local_translation_succeeded(self, gumid: str, translated_text: str):
+        # Both providers expose the same success contract to MainApp.
         self._handle_translation_response_success(
             gumid,
             {
                 "translated_message": translated_text,
-                "status": "success_from_local_model",
+                "status": "success",
+                "provider": "local",
             },
         )
 
@@ -625,21 +629,21 @@ class TranslationHandler(QObject):
             self._log(f"WARN: original_message_payload for GUMID {gumid} is empty. Using minimal data.", constants.LOG_LEVEL_WARN)
             original_message_payload = {"gumid": gumid}
 
+        provider = response_data.get("provider") or (
+            "local" if response_data.get("status") == "success_from_local_model" else "gemini"
+        )
         completed_data_for_main_app = original_message_payload.copy()
         completed_data_for_main_app.update({
-            "gumid": gumid, 
-            "original_message": raw_original_text_for_db, 
-            "translated_message": text_to_emit, # <--- تغییر: استفاده از متن پردازش شده
+            "gumid": gumid,
+            "original_message": raw_original_text_for_db,
+            "translated_message": text_to_emit,
             "translation_timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            "status": response_data.get("status", "success_from_node_ws") 
+            "status": response_data.get("status", "success_from_node_ws"),
+            "translation_provider": provider,
         })
         
         self.translation_completed.emit(completed_data_for_main_app)
-        provider_label = (
-            "مدل محلی"
-            if response_data.get("status") == "success_from_local_model"
-            else "Gemini"
-        )
+        provider_label = "مدل محلی" if provider == "local" else "Gemini"
         self.translation_status_update.emit(f"{gumid}: ترجمه موفق ({provider_label})")
         self._emit_queue_status()
         self._process_request_queue()
@@ -788,7 +792,9 @@ class TranslationHandler(QObject):
             default_target = (
                 "fa"
                 if "INCOMING" in priority_path_key.upper()
-                else self.config_manager.get_target_lang_for_outgoing()
+                else self.config_manager.get_target_lang_for_outgoing(
+                    "zh" if self.engine == "local" else "en"
+                )
             )
             target_language = (
                 message_data_from_main_app.get("target_lang") or default_target or "en"
@@ -828,7 +834,10 @@ class TranslationHandler(QObject):
             # A single persistent worker serializes CPU inference and protects the
             # model context from concurrent access.
             while self._request_queue and self._active_ws_requests_count < 1:
-                request_data = self._request_queue.popleft()
+                request_data = pop_next_translation_request(
+                    self._request_queue,
+                    self.HIGH_PRIORITY_PATH_KEYS,
+                )
                 gumid = request_data["gumid"]
 
                 db_data_check = self.db_manager.get_message_data_by_gumid(gumid) if self.db_manager else None
@@ -856,7 +865,10 @@ class TranslationHandler(QObject):
              return
 
         while self._request_queue and self._active_ws_requests_count < self._max_concurrent_ws_requests:
-            request_data = self._request_queue.popleft() 
+            request_data = pop_next_translation_request(
+                self._request_queue,
+                self.HIGH_PRIORITY_PATH_KEYS,
+            )
             gumid = request_data["gumid"]
             
             db_data_check = self.db_manager.get_message_data_by_gumid(gumid) if self.db_manager else None

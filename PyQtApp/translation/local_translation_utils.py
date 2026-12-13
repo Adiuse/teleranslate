@@ -115,9 +115,18 @@ _PROTECTED_TEXT_PATTERN = re.compile(
     r"|\{[A-Za-z_][A-Za-z0-9_.-]*\}"
     r"|<[^>\s]+>"
     r"|%[0-9$]*[sdif]"
-    r"|(?<![A-Za-z0-9_])\d+(?:[.,:/-]\d+)*(?![A-Za-z0-9_])"
-    r"|\r\n|\r|\n"
 )
+_FORMATTING_PATTERN = re.compile(
+    r"(?m:^[ \t]{0,3}(?:[-*+][ \t]+|\d+[.)][ \t]+|>[ \t]?))"
+    r"|(?:\*\*|__|~~|\|\|)"
+    r"|(?<!\*)\*(?!\*)"
+    r"|(?<!\w)_(?=\w)|(?<=\w)_(?!\w)"
+    r"|[\"'“”‘’«»「」『』]"
+)
+_NUMBER_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9_])\d+(?:[.,:/-]\d+)*(?![A-Za-z0-9_])"
+)
+_LINE_BREAK_PATTERN = re.compile(r"\r\n|\r|\n")
 _EMOJI_PATTERN = re.compile(
     r"(?:"
     r"[\U0001F1E6-\U0001F1FF]{2}"
@@ -146,6 +155,9 @@ def protect_translation_tokens(source_text: str) -> tuple[str, dict[str, str]]:
         return marker
 
     protected_text = _PROTECTED_TEXT_PATTERN.sub(replace_match, source_text)
+    protected_text = _FORMATTING_PATTERN.sub(replace_match, protected_text)
+    protected_text = _NUMBER_PATTERN.sub(replace_match, protected_text)
+    protected_text = _LINE_BREAK_PATTERN.sub(replace_match, protected_text)
     protected_text = _EMOJI_PATTERN.sub(replace_match, protected_text)
     return protected_text, protected
 

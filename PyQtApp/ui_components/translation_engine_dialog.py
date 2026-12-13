@@ -27,7 +27,8 @@ class TranslationEngineDialog(QDialog):
             "از سرویس فعلی Gemini و تنظیمات Node.js/Chrome استفاده می‌کند."
         )
         self.local_radio.setToolTip(
-            "در اولین استفاده، مدل Hy-MT3 را دانلود می‌کند؛ پس از دانلود، ترجمه آفلاین است."
+            "برای اجرا، runtime سازگار llama-cpp-python و وابستگی‌های محلی باید یک‌بار نصب باشند. "
+            "فایل Hy-MT3 در اولین استفاده دانلود می‌شود؛ پس از آن ترجمه آفلاین است."
         )
         layout.addWidget(self.gemini_radio)
         layout.addWidget(self.local_radio)
