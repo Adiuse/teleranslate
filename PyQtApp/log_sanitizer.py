@@ -26,6 +26,8 @@ _IDENTIFIER = re.compile(r"(?i)\b(?:chat|user|entity|message)[ _-]?id\s*[:= ]\s*
 _PERSIAN_CHAT = re.compile(r"چت(?:\s+[\w-]+){0,3}\s+(?:'[^']*'|\"[^\"]*\"|-?\d{3,})")
 _GENERIC_ID = re.compile(r"(?i)\bID\s*[:=]\s*-?\d{3,}")
 _TELEGRAM_USERNAME = re.compile(r"(?<!\w)@[A-Za-z0-9_]{5,}")
+_POSIX_PATH = re.compile(r"(?<![:\\w])/(?:[^/\\s]+/)*[^/\\s]+")
+_WINDOWS_PATH = re.compile(r"(?i)\\b[A-Z]:\\\\(?:[^\\\\\\s]+\\\\)*[^\\\\\\s]+")
 
 
 def sanitize_log_message(message: object) -> str:
@@ -39,6 +41,8 @@ def sanitize_log_message(message: object) -> str:
     text = _PERSIAN_CHAT.sub("چت [REDACTED]", text)
     text = _GENERIC_ID.sub("ID: [REDACTED_ID]", text)
     text = _TELEGRAM_USERNAME.sub("@[REDACTED]", text)
+    text = _POSIX_PATH.sub("[PATH_REDACTED]", text)
+    text = _WINDOWS_PATH.sub("[PATH_REDACTED]", text)
     if len(text) > 4000:
         text = text[:4000] + "…[truncated]"
     return text
