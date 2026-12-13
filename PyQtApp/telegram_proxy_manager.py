@@ -330,6 +330,113 @@ def parse_proxy_source(text: str, source: dict) -> tuple[list[dict], int, int]:
     return list(proxies.values()), rejected, records_read
 
 
+def merge_proxy_pools_fairly(
+    existing_pool: list[dict],
+    fetched_by_source: dict[str, list[dict]],
+    successful_sources: set[str],
+    enabled_sources: list[dict],
+    *,
+    max_size: int = MAX_PROXY_POOL_SIZE,
+) -> list[dict]:
+    """Merge source lists round-robin so one large source cannot starve backups."""
+    existing_by_source: dict[str, list[dict]] = {}
+    for endpoint in existing_pool or []:
+        if not isinstance(endpoint, dict):
+            continue
+        name = str(endpoint.get("source", "")).casefold()
+        existing_by_source.setdefault(name, []).append(endpoint)
+
+    queues: list[list[dict]] = []
+    for source in enabled_sources or []:
+        if not isinstance(source, dict) or not source.get("enabled", True):
+            continue
+        name = str(source.get("name", "")).casefold()
+        if not name:
+            continue
+        if name in successful_sources:
+            candidates = (fetched_by_source or {}).get(name, [])
+        else:
+            # A failed/unfinished source keeps its last known-good entries.
+            candidates = existing_by_source.get(name, [])
+
+        source_queue = []
+        source_seen = set()
+        for endpoint in candidates or []:
+            if not isinstance(endpoint, dict):
+                continue
+            try:
+                sanitized = sanitize_proxy_pool([endpoint])
+                if not sanitized:
+                    continue
+                candidate = sanitized[0]
+                candidate["source"] = str(source.get("name", ""))[:120]
+                key = proxy_endpoint_key(candidate)
+            except (TypeError, ValueError, KeyError):
+                continue
+            if key not in source_seen:
+                source_seen.add(key)
+                source_queue.append(candidate)
+        queues.append(source_queue)
+
+    merged = []
+    seen = set()
+    while len(merged) < max(0, int(max_size)):
+        progressed = False
+        for source_queue in queues:
+            while source_queue:
+                candidate = source_queue.pop(0)
+                key = proxy_endpoint_key(candidate)
+                if key in seen:
+                    continue
+                seen.add(key)
+                merged.append(candidate)
+                progressed = True
+                break
+            if len(merged) >= max_size:
+                break
+        if not progressed:
+            break
+    return merged
+
+
+async def _wait_for_probe_operation(
+    awaitable,
+    timeout_seconds: float,
+    cancel_event: threading.Event | None,
+):
+    """Await a probe step with both a deadline and responsive thread-event cancellation."""
+    operation = asyncio.create_task(awaitable)
+    cancel_watcher = None
+    if cancel_event is not None:
+        async def watch_cancel():
+            while not cancel_event.is_set():
+                await asyncio.sleep(0.05)
+        cancel_watcher = asyncio.create_task(watch_cancel())
+
+    try:
+        wait_set = {operation}
+        if cancel_watcher is not None:
+            wait_set.add(cancel_watcher)
+        done, _ = await asyncio.wait(
+            wait_set,
+            timeout=timeout_seconds,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if cancel_watcher is not None and cancel_watcher in done and cancel_event.is_set():
+            operation.cancel()
+            await asyncio.gather(operation, return_exceptions=True)
+            raise asyncio.CancelledError()
+        if operation in done:
+            return await operation
+        operation.cancel()
+        await asyncio.gather(operation, return_exceptions=True)
+        raise asyncio.TimeoutError()
+    finally:
+        if cancel_watcher is not None:
+            cancel_watcher.cancel()
+            await asyncio.gather(cancel_watcher, return_exceptions=True)
+
+
 def build_telethon_proxy_config(
     protocol: str,
     host: str,
@@ -442,16 +549,25 @@ async def _probe_telegram_proxy_async(
         auto_reconnect=False,
     )
     try:
-        await asyncio.wait_for(client.connect(), timeout=PROBE_TIMEOUT_SECONDS)
+        await _wait_for_probe_operation(
+            client.connect(),
+            PROBE_TIMEOUT_SECONDS,
+            cancel_event,
+        )
         if cancel_event is not None and cancel_event.is_set():
-            return False, "آزمایش پس از انتخاب پروکسی دیگر لغو شد."
+            return False, "Proxy probe cancelled."
         if not client.is_connected():
             return False, "اتصال Telethon برقرار نشد."
-        await asyncio.wait_for(
+        await _wait_for_probe_operation(
             client(GetConfigRequest()),
-            timeout=PROBE_TIMEOUT_SECONDS,
+            PROBE_TIMEOUT_SECONDS,
+            cancel_event,
         )
+        if cancel_event is not None and cancel_event.is_set():
+            return False, "Proxy probe cancelled."
         return True, "اتصال واقعی MTProto به Telegram DC موفق بود."
+    except asyncio.CancelledError:
+        return False, "Proxy probe cancelled."
     except Exception as error:
         return False, f"{type(error).__name__}: {str(error)[:240]}"
     finally:
