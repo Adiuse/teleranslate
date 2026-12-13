@@ -37,6 +37,37 @@ class LocalTranslationRoutingTests(unittest.TestCase):
         self.assertEqual(handler._preserved_data_map["local-routing-1"]["leading_emojis"], "")
         self.assertEqual(handler._preserved_data_map["local-routing-1"]["trailing_emojis"], "")
 
+    def test_local_emoji_only_completion_carries_provider_and_compatible_status(self):
+        handler = self.make_handler()
+        completed = []
+        handler.translation_completed.connect(completed.append)
+        raw_text = "😀😂👍"
+        payload = {
+            "message_text_for_translator": "internal-prefix " + raw_text,
+            "raw_original_text_with_all_emojis": raw_text,
+            "target_lang": "fa",
+            "source_lang": "en",
+            "original_message_payload": {
+                "direction": "outgoing_from_pyqt",
+                "chat_id": "chat-1",
+                "message_text": raw_text,
+            },
+        }
+
+        handler.add_item_to_queue(
+            "local-emoji-only",
+            payload,
+            TranslationHandler.PATH_KEY_OUTGOING_HIGH,
+        )
+
+        self.assertEqual(len(completed), 1)
+        self.assertEqual(completed[0]["translation_provider"], "local")
+        self.assertEqual(
+            completed[0]["status"],
+            "no_text_to_translate_after_emoji_processing_ws",
+        )
+        self.assertEqual(completed[0]["translated_message"], raw_text)
+
     def test_local_success_does_not_reappend_boundary_emojis(self):
         handler = self.make_handler()
         completed = []
