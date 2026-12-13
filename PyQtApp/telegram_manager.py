@@ -186,9 +186,10 @@ class TelegramManager:
                 raise TelegramRPCError(f"Telegram RPC error during transport setup: {type(error).__name__}: {error}") from error
             except Exception as error:
                 self._is_connected = False
-                if self.proxy_config and (self._contains_socks_proxy_error(error) or self._is_transport_error(error)):
-                    raise ProxyError(f"Proxy transport connection failed: {type(error).__name__}: {error}") from error
+                if self.proxy_config and self._contains_socks_proxy_error(error):
+                    raise ProxyError(f"PySocks proxy transport failed: {type(error).__name__}: {error}") from error
                 if self._is_transport_error(error):
+                    # An OS/network error alone does not prove the proxy is faulty.
                     raise TelegramNetworkError(f"Telegram network connection failed: {type(error).__name__}: {error}") from error
                 raise TelegramManagerError(f"Telegram transport setup failed: {type(error).__name__}: {error}") from error
 
