@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal, pyqtSlot
 
 from . import constants
+from .log_sanitizer import sanitize_log_message
 
 
 MAX_PROXY_WORKERS = constants.TELEGRAM_PROXY_WORKERS
@@ -937,6 +938,7 @@ class TelegramProxyManager(QObject):
 
     @pyqtSlot(str)
     def _set_status(self, message: str, level: str = "INFO"):
+        message = sanitize_log_message(message)
         self.status_changed.emit(message)
         if self.logger_callback:
             self.logger_callback(f"[TelegramProxyManager] {message}", level)
@@ -1099,6 +1101,12 @@ class TelegramProxyManager(QObject):
         self._health_generation += 1
         self._health_probe_due = False
         self._health_timer.stop()
+        if (
+            self._thread is not None
+            and self._thread.isRunning()
+            and self._thread.mode == "probe"
+        ):
+            self._thread.cancel()
 
     def _start_health_probe(self):
         if not self._active_proxy or self._shutdown_requested:
@@ -1152,11 +1160,23 @@ class TelegramProxyManager(QObject):
             source for source in configured_sources
             if isinstance(source, dict) and source.get("enabled", True)
         ]
+        fresh_source_names = {
+            str(item.get("name", "")).casefold()
+            for item in stats
+            if isinstance(item, dict)
+        }
         successful_sources = {
             str(item.get("name", "")).casefold()
             for item in stats
             if isinstance(item, dict) and not item.get("error")
         }
+        # Preserve last-known statistics for sources not reached by a cancelled
+        # or interrupted fetch; do not mistake those stale records for fresh data.
+        stats_to_store = list(stats)
+        for source in enabled_sources:
+            name = str(source.get("name", "")).casefold()
+            if name not in fresh_source_names and name in previous_stats:
+                stats_to_store.append(dict(previous_stats[name]))
         if not proxies_by_source:
             # Backward compatibility for older operation payloads and tests.
             for endpoint in new_proxies:
@@ -1174,7 +1194,7 @@ class TelegramProxyManager(QObject):
         self.config_manager.set_telegram_proxy_pool(self._pool)
         if fetched_at and not payload.get("cancelled"):
             self.config_manager.set_telegram_proxy_last_fetch(fetched_at)
-        self.config_manager.set_telegram_proxy_source_stats(stats)
+        self.config_manager.set_telegram_proxy_source_stats(stats_to_store)
         self.config_manager.save_all_settings()
 
         successful_count = len(successful_sources)
@@ -1198,7 +1218,7 @@ class TelegramProxyManager(QObject):
                 f"آخرین موفقیت: {item.get('last_success_at') or 'ندارد'}"
                 + (f"، خطا: {item.get('error')}" if item.get("error") else "")
             )
-            for item in stats
+            for item in stats_to_store
         ]
         if source_summaries:
             status += " جزئیات منابع: " + " | ".join(source_summaries)
