@@ -1,0 +1,160 @@
+import asyncio
+import threading
+import unittest
+
+from PyQt6.QtCore import QCoreApplication
+
+from PyQtApp.telegram_proxy_manager import (
+    TelegramProxyManager,
+    _wait_for_probe_operation,
+    merge_proxy_pools_fairly,
+)
+
+
+class FakeProxyConfig:
+    def __init__(self):
+        self.active = None
+        self.pool = []
+        self.failures = 0
+        self.last_check = ""
+        self.last_fetch = ""
+        self.sources = [
+            {"name": "primary", "url": "https://raw.githubusercontent.com/a/b/main/p.txt", "protocol": "socks5", "enabled": True},
+            {"name": "backup", "url": "https://raw.githubusercontent.com/c/d/main/p.txt", "protocol": "socks5", "enabled": True},
+        ]
+        self.stats = []
+        self.save_count = 0
+
+    def get_telegram_proxy_active(self): return self.active
+    def get_telegram_proxy_pool(self): return self.pool
+    def get_telegram_proxy_failures(self): return self.failures
+    def get_telegram_proxy_last_health_check(self): return self.last_check
+    def get_telegram_proxy_last_fetch(self): return self.last_fetch
+    def get_telegram_proxy_source_stats(self): return self.stats
+    def get_telegram_proxy_sources(self): return self.sources
+    def set_telegram_proxy_active(self, value): self.active = value
+    def set_telegram_proxy_pool(self, value): self.pool = value
+    def set_telegram_proxy_failures(self, value): self.failures = value
+    def set_telegram_proxy_last_health_check(self, value): self.last_check = value
+    def set_telegram_proxy_last_fetch(self, value): self.last_fetch = value
+    def set_telegram_proxy_source_stats(self, value): self.stats = value
+    def set_telegram_proxy_sources(self, value): self.sources = value
+    def save_all_settings(self): self.save_count += 1
+
+
+def endpoint(host, source):
+    return {"protocol": "socks5", "host": host, "port": 1080, "source": source}
+
+
+class ProxyPoolFairMergeTests(unittest.TestCase):
+    def test_round_robin_prevents_primary_source_from_starving_backup(self):
+        primary = [endpoint(f"8.8.8.{i}", "primary") for i in range(1, 7)]
+        backup = [endpoint(f"1.1.1.{i}", "backup") for i in range(1, 4)]
+        merged = merge_proxy_pools_fairly(
+            [],
+            {"primary": primary, "backup": backup},
+            {"primary", "backup"},
+            [
+                {"name": "primary", "enabled": True},
+                {"name": "backup", "enabled": True},
+            ],
+            max_size=5,
+        )
+        self.assertEqual(
+            [item["source"] for item in merged],
+            ["primary", "backup", "primary", "backup", "primary"],
+        )
+
+    def test_successful_source_replaces_its_old_entries_failed_source_keeps_stale(self):
+        old = [
+            endpoint("8.8.8.8", "primary"),
+            endpoint("1.1.1.1", "backup"),
+            endpoint("9.9.9.9", "removed"),
+        ]
+        merged = merge_proxy_pools_fairly(
+            old,
+            {"primary": [endpoint("8.8.4.4", "primary")]},
+            {"primary"},
+            [
+                {"name": "primary", "enabled": True},
+                {"name": "backup", "enabled": True},
+            ],
+            max_size=10,
+        )
+        keys = {(item["host"], item["source"]) for item in merged}
+        self.assertIn(("8.8.4.4", "primary"), keys)
+        self.assertNotIn(("8.8.8.8", "primary"), keys)
+        self.assertIn(("1.1.1.1", "backup"), keys)
+        self.assertNotIn(("9.9.9.9", "removed"), keys)
+
+
+class ProxyHealthGenerationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QCoreApplication.instance() or QCoreApplication([])
+
+    def make_manager(self):
+        config = FakeProxyConfig()
+        manager = TelegramProxyManager(config)
+        manager._active_proxy = endpoint("8.8.8.8", "primary")
+        manager._health_generation = 7
+        manager._consecutive_failures = 1
+        manager._health_timer.start()
+        return manager, config
+
+    def test_stale_generation_cannot_change_current_failure_counter(self):
+        manager, config = self.make_manager()
+        manager._handle_probe_completed({
+            "healthy": False,
+            "detail": "old result",
+            "endpoint": dict(manager._active_proxy),
+            "generation": 6,
+        })
+        self.assertEqual(manager._consecutive_failures, 1)
+        self.assertEqual(config.failures, 0)
+        self.assertEqual(config.last_check, "")
+
+    def test_result_for_previous_proxy_is_ignored(self):
+        manager, config = self.make_manager()
+        manager._handle_probe_completed({
+            "healthy": False,
+            "detail": "old endpoint",
+            "endpoint": endpoint("1.1.1.1", "backup"),
+            "generation": 7,
+        })
+        self.assertEqual(manager._consecutive_failures, 1)
+        self.assertEqual(config.last_check, "")
+
+    def test_current_failure_is_persisted(self):
+        manager, config = self.make_manager()
+        manager._handle_probe_completed({
+            "healthy": False,
+            "detail": "Telegram DC unreachable",
+            "endpoint": dict(manager._active_proxy),
+            "generation": 7,
+        })
+        self.assertEqual(manager._consecutive_failures, 2)
+        self.assertEqual(config.failures, 2)
+        self.assertTrue(config.last_check)
+        self.assertGreater(config.save_count, 0)
+
+
+class ProxyProbeCancellationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cancel_event_interrupts_an_inflight_async_probe_step(self):
+        cancel_event = threading.Event()
+
+        async def slow_operation():
+            await asyncio.sleep(5)
+            return "finished"
+
+        task = asyncio.create_task(
+            _wait_for_probe_operation(slow_operation(), 10, cancel_event)
+        )
+        await asyncio.sleep(0.05)
+        cancel_event.set()
+        with self.assertRaises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=0.5)
+
+
+if __name__ == "__main__":
+    unittest.main()
