@@ -124,6 +124,40 @@ class LocalTranslationUtilsTests(unittest.TestCase):
                 1 * gib,
             )
 
+    def test_cgroup_v1_memory_limit_caps_host_available_memory(self):
+        gib = 1024 ** 3
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            group = root / "memory" / "tenant"
+            group.mkdir(parents=True)
+            (group / "memory.limit_in_bytes").write_text(str(8 * gib), encoding="ascii")
+            (group / "memory.usage_in_bytes").write_text(str(6 * gib), encoding="ascii")
+            proc = root / "proc-cgroup"
+            proc.write_text("6:memory:/tenant\n", encoding="ascii")
+            self.assertEqual(
+                effective_available_memory_bytes(
+                    5 * gib,
+                    cgroup_root=str(root),
+                    proc_cgroup_path=str(proc),
+                ),
+                2 * gib,
+            )
+
+    def test_system_memory_is_used_when_no_cgroup_limit_is_available(self):
+        gib = 1024 ** 3
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            proc = root / "proc-cgroup"
+            proc.write_text("0::/tenant\n", encoding="ascii")
+            self.assertEqual(
+                effective_available_memory_bytes(
+                    3 * gib,
+                    cgroup_root=str(root),
+                    proc_cgroup_path=str(proc),
+                ),
+                3 * gib,
+            )
+
     def test_cgroup_v1_cpu_quota_caps_affinity_and_host_cpu_count(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
