@@ -627,7 +627,11 @@ class _SameHostRedirectHandler(urllib.request.HTTPRedirectHandler):
         )
 
 
-def _fetch_source(source: dict) -> tuple[dict, list[dict], int, int, str]:
+def _fetch_source(
+    source: dict,
+    cancel_event: threading.Event | None = None,
+) -> tuple[dict, list[dict], int, int, str]:
+    """Fetch one source with bounded reads and cooperative cancellation."""
     request = urllib.request.Request(
         source["url"],
         headers={
@@ -637,12 +641,30 @@ def _fetch_source(source: dict) -> tuple[dict, list[dict], int, int, str]:
     )
     opener = urllib.request.build_opener(_SameHostRedirectHandler())
     try:
+        if cancel_event is not None and cancel_event.is_set():
+            return source, [], 0, 0, "cancelled"
+        payload = bytearray()
         with opener.open(request, timeout=FETCH_TIMEOUT_SECONDS) as response:
-            payload = response.read(MAX_SOURCE_BYTES + 1)
+            while len(payload) <= MAX_SOURCE_BYTES:
+                if cancel_event is not None and cancel_event.is_set():
+                    return source, [], 0, 0, "cancelled"
+                chunk = response.read(min(64 * 1024, MAX_SOURCE_BYTES + 1 - len(payload)))
+                if not chunk:
+                    break
+                payload.extend(chunk)
+        if cancel_event is not None and cancel_event.is_set():
+            return source, [], 0, 0, "cancelled"
         if len(payload) > MAX_SOURCE_BYTES:
             raise ValueError("فایل منبع از حد مجاز ۲ مگابایت بزرگ‌تر است.")
-        content = payload.decode("utf-8-sig", errors="strict")
+        content = bytes(payload).decode("utf-8-sig", errors="strict")
         proxies, rejected, records_read = parse_proxy_source(content, source)
+        if not proxies:
+            reason = (
+                "Source returned no proxy records; previous known-good entries were retained."
+                if records_read == 0
+                else "Source returned no valid proxy endpoints; previous known-good entries were retained."
+            )
+            return source, [], rejected, records_read, reason
         return source, proxies, rejected, records_read, ""
     except Exception as error:
         return source, [], 0, 0, f"{type(error).__name__}: {str(error)[:240]}"
@@ -710,24 +732,49 @@ class ProxyOperationThread(QThread):
         )
         stats = []
         results_by_name = {}
-        if enabled_sources:
-            with concurrent.futures.ThreadPoolExecutor(
-                max_workers=min(4, len(enabled_sources))
-            ) as executor:
+        futures = {}
+        executor = None
+        try:
+            if enabled_sources:
+                executor = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=min(4, len(enabled_sources)),
+                    thread_name_prefix="TelegramProxyFetch",
+                )
                 futures = {
-                    executor.submit(_fetch_source, source): source
+                    executor.submit(_fetch_source, source, self.cancel_event): source
                     for source in enabled_sources
                 }
                 for future in concurrent.futures.as_completed(futures):
                     if self.cancel_event.is_set():
                         break
-                    source, proxies, rejected, records_read, error = future.result()
+                    source = futures[future]
+                    try:
+                        result = future.result()
+                    except Exception as error:
+                        result = (
+                            source,
+                            [],
+                            0,
+                            0,
+                            f"{type(error).__name__}: {str(error)[:240]}",
+                        )
+                    if self.cancel_event.is_set():
+                        break
+                    source, proxies, rejected, records_read, error = result
+                    if error == "cancelled" and self.cancel_event.is_set():
+                        break
                     results_by_name[str(source["name"]).casefold()] = (
                         proxies,
                         rejected,
                         records_read,
                         error,
                     )
+        finally:
+            if self.cancel_event.is_set():
+                for future in futures:
+                    future.cancel()
+            if executor is not None:
+                executor.shutdown(wait=True, cancel_futures=True)
 
         proxies_by_source = {}
         collected = []
@@ -753,13 +800,14 @@ class ProxyOperationThread(QThread):
         unique = {}
         for endpoint in collected:
             unique.setdefault(proxy_endpoint_key(endpoint), endpoint)
+        cancelled = self.cancel_event.is_set() and len(results_by_name) < len(enabled_sources)
         self.fetch_completed.emit(
             {
                 "proxies": list(unique.values())[:MAX_PROXY_POOL_SIZE],
                 "proxies_by_source": proxies_by_source,
                 "stats": stats,
                 "fetched_at": datetime.now(timezone.utc).isoformat(),
-                "cancelled": self.cancel_event.is_set(),
+                "cancelled": cancelled,
                 "error": "",
             }
         )
