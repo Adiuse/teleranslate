@@ -125,6 +125,23 @@ class ProxyHealthGenerationTests(unittest.TestCase):
         self.assertEqual(manager._consecutive_failures, 1)
         self.assertEqual(config.last_check, "")
 
+    def test_stopping_health_monitor_cancels_running_probe_and_invalidates_generation(self):
+        manager, config = self.make_manager()
+
+        class RunningProbe:
+            mode = "probe"
+            cancelled = False
+            def isRunning(self): return True
+            def cancel(self): self.cancelled = True
+
+        probe = RunningProbe()
+        manager._thread = probe
+        generation = manager._health_generation
+        manager.stop_health_monitor()
+        self.assertTrue(probe.cancelled)
+        self.assertEqual(manager._health_generation, generation + 1)
+        self.assertFalse(manager._health_timer.isActive())
+
     def test_current_failure_is_persisted(self):
         manager, config = self.make_manager()
         manager._handle_probe_completed({
