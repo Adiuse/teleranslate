@@ -1,0 +1,92 @@
+import unittest
+from unittest.mock import patch
+
+from telethon import errors
+
+from PyQtApp.telegram_manager import (
+    AuthenticationError,
+    ProxyError,
+    TelegramManager,
+    TelegramManagerError,
+    TelegramNetworkError,
+    TelegramRPCError,
+)
+
+
+class FakeFloodWaitError(errors.RPCError):
+    def __init__(self):
+        super().__init__(None, "FLOOD_WAIT_60")
+
+
+class FakeClient:
+    def __init__(self, connect_error=None, request_error=None):
+        self.connect_error = connect_error
+        self.request_error = request_error
+        self.connected = False
+
+    async def connect(self):
+        if self.connect_error:
+            raise self.connect_error
+        self.connected = True
+
+    def is_connected(self):
+        return self.connected
+
+    async def is_user_authorized(self):
+        return False
+
+    async def send_code_request(self, phone_number):
+        if self.request_error:
+            raise self.request_error
+
+    async def get_me(self):
+        return None
+
+    async def disconnect(self):
+        self.connected = False
+
+
+class TelegramManagerErrorClassificationTests(unittest.IsolatedAsyncioTestCase):
+    def make_manager(self, client, proxy=True):
+        proxy_config = (5, "8.8.8.8", 1080, True, None, None) if proxy else None
+        with patch("PyQtApp.telegram_manager.TelegramClient", return_value=client):
+            return TelegramManager(
+                api_id=12345,
+                api_hash="test-hash",
+                phone_number="+10000000000",
+                session_name="test-session",
+                proxy_config=proxy_config,
+                logger_callback=lambda *_: None,
+            )
+
+    async def test_proxy_transport_failure_is_proxy_error(self):
+        manager = self.make_manager(FakeClient(connect_error=OSError("proxy refused")))
+        with self.assertRaises(ProxyError):
+            await manager.connect()
+
+    async def test_direct_transport_failure_is_network_error(self):
+        manager = self.make_manager(FakeClient(connect_error=OSError("network down")), proxy=False)
+        with self.assertRaises(TelegramNetworkError):
+            await manager.connect()
+
+    async def test_rpc_rate_limit_during_send_code_is_not_proxy_error(self):
+        manager = self.make_manager(FakeClient(request_error=FakeFloodWaitError()))
+        with self.assertRaises(TelegramRPCError) as caught:
+            await manager.connect()
+        self.assertNotIsInstance(caught.exception, ProxyError)
+
+    async def test_missing_auth_callback_is_authentication_error(self):
+        manager = self.make_manager(FakeClient())
+        with self.assertRaises(AuthenticationError) as caught:
+            await manager.connect()
+        self.assertNotIsInstance(caught.exception, ProxyError)
+
+    async def test_unexpected_transport_setup_error_is_not_proxy_error(self):
+        manager = self.make_manager(FakeClient(connect_error=RuntimeError("unexpected")))
+        with self.assertRaises(TelegramManagerError) as caught:
+            await manager.connect()
+        self.assertNotIsInstance(caught.exception, ProxyError)
+
+
+if __name__ == "__main__":
+    unittest.main()
