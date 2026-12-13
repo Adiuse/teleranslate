@@ -37,7 +37,11 @@ _MESSAGE_VALUE = re.compile(r"(?i)\bmessage\s+-?\d{3,}")
 _PERSIAN_TELEGRAM_ID = re.compile(r"شناسه\s+تلگرامی\s+\d{3,}")
 _PERSIAN_TELEGRAM_ID_LABEL = re.compile(r"(?i)ID\s+تلگرام\s*[:=]\s*\d{3,}")
 _TELEGRAM_USERNAME = re.compile(r"(?<![\w\]])@[A-Za-z0-9_]{5,}")
+_PHONE_NUMBER = re.compile(r"(?<![\w])\+\d[\d .()\-]{5,}\d(?!\w)")
 _QUOTED_PATH = re.compile(r"""(?i)(["'])(?:/[^\r\n"']+|[A-Z]:\\[^\r\n"']+)\1""")
+_PERSIAN_LABELED_PATH = re.compile(
+    r"مسیر(?:\s+[\w‌-]+){0,4}\s*[:=]\s*(?:'[^']*'|\"[^\"]*\"|/[^\r\n,;]+|[A-Z]:\\\\[^\r\n,;]+)"
+)
 _LABELED_PATH = re.compile(
     r"""(?ix)
     \b(?:model|session|log|data|cache|file|directory|folder|script)?[_ -]?path
@@ -67,6 +71,8 @@ def sanitize_log_message(message: object) -> str:
     text = _PERSIAN_TELEGRAM_ID.sub("شناسه تلگرامی [REDACTED_ID]", text)
     text = _PERSIAN_TELEGRAM_ID_LABEL.sub("ID تلگرام: [REDACTED_ID]", text)
     text = _TELEGRAM_USERNAME.sub("@[REDACTED]", text)
+    text = _PHONE_NUMBER.sub("[REDACTED_PHONE]", text)
+    text = _PERSIAN_LABELED_PATH.sub("مسیر [PATH_REDACTED]", text)
     text = _QUOTED_PATH.sub("[PATH_REDACTED]", text)
     text = _LABELED_PATH.sub("path=[PATH_REDACTED]", text)
     text = _POSIX_PATH.sub("[PATH_REDACTED]", text)
