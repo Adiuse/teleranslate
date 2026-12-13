@@ -1868,7 +1868,11 @@ class LocalTranslatorApp(QMainWindow):
 
             # آماده‌سازی داده‌ها برای صف TranslationHandler (منطق موجود)
             # این payload ساختار یافته‌ای برای ورودی سرویس ترجمه Node.js است.
-            msg_txt_for_th_proc = (\n                original_text_for_user\n                if self.translation_engine == "local"\n                else f"{text_prefix_for_th}{original_text_for_user}"\n            )
+            msg_txt_for_th_proc = (
+                original_text_for_user
+                if self.translation_engine == "local"
+                else f"{text_prefix_for_th}{original_text_for_user}"
+            )
             data_for_th_q = {
                 'message_text_for_translator': msg_txt_for_th_proc, # متنی با پیشوند و ایموجی‌ها برای پردازش توسط مترجم
                 'raw_original_text_with_all_emojis': original_text_for_user, # متن اصلی خام برای استفاده‌های بعدی
