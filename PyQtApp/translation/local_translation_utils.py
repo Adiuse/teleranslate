@@ -228,50 +228,6 @@ def _read_cgroup_file(path: Path) -> str:
         return ""
 
 
-def _cgroup_file_candidates(
-    cgroup_root: str,
-    proc_cgroup_path: str,
-    controller: str,
-    filename: str,
-) -> list[Path]:
-    root = Path(cgroup_root)
-    candidates: list[Path] = []
-    try:
-        lines = Path(proc_cgroup_path).read_text(encoding="ascii").splitlines()
-    except (OSError, UnicodeError):
-        lines = []
-
-    for line in lines:
-        parts = line.split(":", 2)
-        if len(parts) != 3:
-            continue
-        _, controllers, group_path = parts
-        relative = group_path.lstrip("/")
-        if not controllers:
-            candidates.append(root / relative / filename)
-        elif controller in controllers.split(","):
-            candidates.extend((
-                root / controller / relative / filename,
-                root / relative / filename,
-                root / f"{controller},{controller}acct" / relative / filename,
-            ))
-
-    if controller == "memory":
-        candidates.extend((root / "memory.max", root / "memory" / "memory.limit_in_bytes"))
-    elif controller == "cpu":
-        candidates.extend((root / "cpu.max", root / "cpu" / "cpu.cfs_quota_us"))
-    candidates.append(root / filename)
-
-    unique: list[Path] = []
-    seen = set()
-    for candidate in candidates:
-        key = str(candidate)
-        if key not in seen:
-            seen.add(key)
-            unique.append(candidate)
-    return unique
-
-
 def effective_available_memory_bytes(
     system_available_bytes: int,
     *,
