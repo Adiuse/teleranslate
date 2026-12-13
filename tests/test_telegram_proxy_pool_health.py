@@ -142,6 +142,50 @@ class ProxyHealthGenerationTests(unittest.TestCase):
         self.assertEqual(manager._health_generation, generation + 1)
         self.assertFalse(manager._health_timer.isActive())
 
+    def test_successful_health_check_resets_consecutive_failures(self):
+        manager, config = self.make_manager()
+        manager._handle_probe_completed({
+            "healthy": True,
+            "detail": "Telegram DC reachable",
+            "endpoint": dict(manager._active_proxy),
+            "generation": 7,
+        })
+        self.assertEqual(manager._consecutive_failures, 0)
+        self.assertEqual(config.failures, 0)
+        self.assertTrue(config.last_check)
+        self.assertGreater(config.save_count, 0)
+
+    def test_third_consecutive_failure_clears_active_proxy_and_requests_failover(self):
+        manager, config = self.make_manager()
+        manager._consecutive_failures = 2
+        config.failures = 2
+        requested = []
+        manager.failover_requested.connect(requested.append)
+        failed_endpoint = dict(manager._active_proxy)
+        manager._handle_probe_completed({
+            "healthy": False,
+            "detail": "Telegram DC unreachable",
+            "endpoint": failed_endpoint,
+            "generation": 7,
+        })
+        self.assertEqual(manager._consecutive_failures, 0)
+        self.assertIsNone(manager._active_proxy)
+        self.assertIsNone(config.active)
+        self.assertEqual(config.failures, 0)
+        self.assertFalse(manager._health_timer.isActive())
+        self.assertEqual(requested, [failed_endpoint])
+
+    def test_health_check_due_is_deferred_while_another_operation_owns_thread(self):
+        manager, _ = self.make_manager()
+
+        class BusyOperation:
+            mode = "fetch"
+            def isRunning(self): return True
+
+        manager._thread = BusyOperation()
+        manager._start_health_probe()
+        self.assertTrue(manager._health_probe_due)
+
     def test_current_failure_is_persisted(self):
         manager, config = self.make_manager()
         manager._handle_probe_completed({
