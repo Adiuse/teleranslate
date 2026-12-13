@@ -64,6 +64,15 @@ class SensitiveLogRedactionTests(unittest.TestCase):
         self.assertNotIn("C:\\Users\\Alice Smith\\App Data\\session.session", redacted)
         self.assertIn("https://example.com/a/b", redacted)
 
+    def test_redacts_unlabeled_international_phone_and_persian_labeled_path(self):
+        message = (
+            "callback failed for +491234567890; "
+            "مسیر مدل GGUF نامعتبر است: /home/alice/My Models/model.gguf"
+        )
+        redacted = sanitize_log_message(message)
+        self.assertNotIn("+491234567890", redacted)
+        self.assertNotIn("/home/alice/My Models/model.gguf", redacted)
+
     def test_caps_unbounded_log_payloads(self):
         redacted = sanitize_log_message("x" * 5000)
         self.assertLessEqual(len(redacted), 4020)
