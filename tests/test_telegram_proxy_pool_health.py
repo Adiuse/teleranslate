@@ -190,6 +190,30 @@ class ProxyHealthGenerationTests(unittest.TestCase):
         manager._start_health_probe()
         self.assertTrue(manager._health_probe_due)
 
+    def test_global_fetch_failure_is_reported_and_keeps_existing_pool(self):
+        manager, config = self.make_manager()
+        old_proxy = endpoint("1.1.1.1", "backup")
+        manager._pool = [old_proxy]
+        config.pool = [old_proxy]
+        statuses = []
+        log_records = []
+        manager.status_changed.connect(statuses.append)
+        manager.logger_callback = lambda message, level: log_records.append((message, level))
+
+        manager._handle_fetch_completed({
+            "proxies": [],
+            "proxies_by_source": {},
+            "stats": [],
+            "fetched_at": "",
+            "cancelled": False,
+            "error": "ConnectionError: upstream unavailable",
+        })
+
+        self.assertEqual(manager._pool, [old_proxy])
+        self.assertEqual(config.pool, [old_proxy])
+        self.assertIn("واکشی منابع ناموفق بود", statuses[-1])
+        self.assertEqual(log_records[-1][1], "ERROR")
+
     def test_current_failure_is_persisted(self):
         manager, config = self.make_manager()
         manager._handle_probe_completed({
