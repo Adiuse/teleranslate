@@ -1,4 +1,8 @@
+import socket
+import sys
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from PyQtApp.telegram_proxy_manager import (
     default_proxy_sources,
@@ -6,6 +10,9 @@ from PyQtApp.telegram_proxy_manager import (
     proxy_endpoint_key,
     sanitize_proxy_pool,
     validate_proxy_sources,
+    ProxyEndpointError,
+    build_telethon_proxy_config,
+    resolve_proxy_host,
 )
 
 
@@ -100,6 +107,36 @@ user:pass@host.example:1080
         self.assertEqual(proxies, [])
         self.assertEqual(rejected, 3)
         self.assertEqual(records_read, 3)
+
+    def test_dns_hostname_is_resolved_and_returned_as_literal_ip(self):
+        result = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 1080))]
+        with patch("PyQtApp.telegram_proxy_manager.socket.getaddrinfo", return_value=result):
+            self.assertEqual(resolve_proxy_host("proxy.example", 1080), "8.8.8.8")
+
+    def test_mixed_public_and_private_dns_answers_are_rejected(self):
+        result = [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 1080)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 1080)),
+        ]
+        with patch("PyQtApp.telegram_proxy_manager.socket.getaddrinfo", return_value=result):
+            with self.assertRaises(ProxyEndpointError):
+                resolve_proxy_host("proxy.example", 1080)
+
+    def test_manual_private_ip_literal_is_allowed_but_private_dns_is_not(self):
+        self.assertEqual(resolve_proxy_host("127.0.0.1", 1080, allow_private_ip_literal=True), "127.0.0.1")
+        result = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.10", 1080))]
+        with patch("PyQtApp.telegram_proxy_manager.socket.getaddrinfo", return_value=result):
+            with self.assertRaises(ProxyEndpointError):
+                resolve_proxy_host("local-proxy.example", 1080, allow_private_ip_literal=True)
+
+    def test_telethon_proxy_tuple_contains_pinned_ip_not_hostname(self):
+        result = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.1.1.1", 1080))]
+        fake_socks = SimpleNamespace(SOCKS5=5, SOCKS4=4, HTTP=3)
+        with patch.dict(sys.modules, {"socks": fake_socks}):
+            with patch("PyQtApp.telegram_proxy_manager.socket.getaddrinfo", return_value=result):
+                proxy = build_telethon_proxy_config("socks5", "proxy.example", 1080)
+        self.assertEqual(proxy[1], "1.1.1.1")
+        self.assertNotEqual(proxy[1], "proxy.example")
 
     def test_invalid_host_and_empty_lines_are_ignored(self):
         source = {"name": "invalid", "protocol": "socks5"}
