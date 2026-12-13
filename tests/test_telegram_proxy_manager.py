@@ -15,6 +15,7 @@ from PyQtApp.telegram_proxy_manager import (
     build_telethon_proxy_config,
     resolve_proxy_host,
     _fetch_source,
+    ProxyOperationThread,
 )
 
 
@@ -216,6 +217,40 @@ user:pass@host.example:1080
 
         self.assertEqual(result[1], [])
         self.assertEqual(result[4], "cancelled")
+
+    def test_scan_executor_is_shutdown_if_task_submission_fails(self):
+        class BrokenExecutor:
+            def __init__(self, **kwargs):
+                self.shutdown_called = False
+            def submit(self, *args, **kwargs):
+                raise RuntimeError("simulated submit failure")
+            def shutdown(self, wait=True, cancel_futures=False):
+                self.shutdown_called = True
+
+        created = []
+
+        def build_executor(**kwargs):
+            executor = BrokenExecutor(**kwargs)
+            created.append(executor)
+            return executor
+
+        worker = ProxyOperationThread(
+            "scan",
+            proxies=[{"protocol": "socks5", "host": "8.8.8.8", "port": 1080}],
+            api_id=12345,
+            api_hash="test-api-hash",
+        )
+        completed = []
+        worker.scan_completed.connect(lambda *args: completed.append(args))
+        with patch(
+            "PyQtApp.telegram_proxy_manager.concurrent.futures.ThreadPoolExecutor",
+            side_effect=build_executor,
+        ):
+            worker.run()
+
+        self.assertTrue(created[0].shutdown_called)
+        self.assertEqual(len(completed), 1)
+        self.assertIsNone(completed[0][0])
 
     def test_invalid_host_and_empty_lines_are_ignored(self):
         source = {"name": "invalid", "protocol": "socks5"}
