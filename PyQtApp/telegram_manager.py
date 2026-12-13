@@ -242,6 +242,11 @@ class TelegramManager:
             except Exception as close_error:
                 self._log_message(f"Could not close invalid session: {type(close_error).__name__}: {close_error}", constants.LOG_LEVEL_WARN)
             raise AuthenticationError(f"Invalid session or auth key ({type(error).__name__}). Please re-authenticate.") from error
+        except (errors.AuthKeyError, errors.AuthKeyUnregisteredError) as error:
+            self._is_connected = False
+            raise AuthenticationError(
+                f"Invalid session or auth key ({type(error).__name__}). Please re-authenticate."
+            ) from error
         except errors.RPCError as error:
             self._is_connected = bool(self.client.is_connected())
             raise TelegramRPCError(f"Telegram RPC request failed: {type(error).__name__}: {error}") from error
