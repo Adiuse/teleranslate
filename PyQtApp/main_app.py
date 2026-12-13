@@ -27,10 +27,13 @@ from .utils import log_to_console_and_file
 from . import utils
 from .config_manager import ConfigManager
 from .database_manager import DatabaseManager
+from .log_sanitizer import sanitize_log_message
+_TRANSLATION_HANDLER_IMPORT_ERROR = None
 try:
     from .translation.translation_handler import TranslationHandler
 except ImportError as e:
-    print(f"CRITICAL ERROR: Could not import TranslationHandler: {e}. Please ensure the file and its path are correct.")
+    _TRANSLATION_HANDLER_IMPORT_ERROR = e
+    print(sanitize_log_message(f"CRITICAL ERROR: Could not import TranslationHandler: {type(e).__name__}. Please ensure the file and its path are correct."))
     # Placeholder برای TranslationHandler در صورت بروز خطا در import
     class TranslationHandler(QObject): # <--- Placeholder هم از QObject ارث‌بری می‌کند
         log_message_signal = pyqtSignal(str, str)
@@ -43,7 +46,7 @@ except ImportError as e:
         PATH_KEY_OUTGOING_HIGH = "OUTGOING_HIGH"
         PATH_KEY_OUTGOING_LOW = "OUTGOING_LOW"
 
-        def __init__(self, config_manager=None, db_manager=None, parent=None):
+        def __init__(self, config_manager=None, db_manager=None, parent=None, engine="gemini"):
             super().__init__(parent) # فراخوانی سازنده QObject
             self._log_placeholder_warning("init")
         def start_service_and_connect(self): self._log_placeholder_warning("start_service_and_connect")
@@ -52,10 +55,11 @@ except ImportError as e:
         def is_queue_idle(self): self._log_placeholder_warning("is_queue_idle"); return True
         def get_pending_count(self): self._log_placeholder_warning("get_pending_count"); return 0
         def _log_placeholder_warning(self, method_name: str):
-            print(f"WARNING: Using Placeholder TranslationHandler.{method_name}() due to import error. Translation functionality will be disabled.")
+            print(sanitize_log_message(f"WARNING: Using Placeholder TranslationHandler.{method_name}() due to import error. Translation functionality will be disabled."))
 
 
 from .telegram_manager import TelegramManager, AuthenticationError, ProxyError, TelegramManagerError
+from .telegram_proxy_manager import TelegramProxyManager, ProxyEndpointError, build_telethon_proxy_config
 
 
 from .ui_components.top_bar_widget import TopBarWidget
@@ -63,6 +67,7 @@ from .ui_components.message_area_widget import MessageAreaWidget
 from .ui_components.input_area_widget import InputAreaWidget
 # from .ui_components.log_display_widget import LogDisplayWidget
 from .ui_components.settings_dialog import SettingsDialog # اطمینان از اینکه به نسخه به‌روز شده اشاره دارد
+from .ui_components.translation_engine_dialog import TranslationEngineDialog
 from .ui_components.chat_sidebar_widget import ChatSidebarWidget
 from .ui_components.emoji_picker_dialog import EmojiPickerDialog
 
@@ -71,7 +76,7 @@ class LocalTranslatorApp(QMainWindow):
     """
     Main application class for the Local Telegram Translator.
     Handles UI, Telegram connection, database, and translation logic.
-    Integrates with a persistent Node.js translation service via WebSockets.
+    Supports the existing Gemini WebSocket provider and an optional local CPU model.
     """
     log_message_to_widget_signal = pyqtSignal(str)
     telegram_connection_status_signal = pyqtSignal(str)
@@ -80,25 +85,47 @@ class LocalTranslatorApp(QMainWindow):
     update_sidebar_signal = pyqtSignal()
 
 
-    def __init__(self):
+    def __init__(self, config_manager=None, translation_engine="gemini"):
         super().__init__()
 
-        # 1. مقداردهی اولیه ConfigManager (بسیار مهم، اولین مرحله)
+        # ConfigManager is created before the startup selector and passed in by main().
         try:
-            self.config_manager = ConfigManager(constants.APP_COMPANY, constants.APP_NAME)
-        except RuntimeError as e:
-            critical_error_msg = f"امکان مقداردهی اولیه تنظیمات برنامه وجود ندارد: {e}\nبرنامه بسته خواهد شد."
-            print(f"CRITICAL_ERROR_INIT_CONFIG: {critical_error_msg}")
+            self.config_manager = config_manager or ConfigManager(
+                constants.APP_COMPANY,
+                constants.APP_NAME,
+            )
+        except RuntimeError as error:
+            critical_error_msg = (
+                f"امکان مقداردهی اولیه تنظیمات برنامه وجود ندارد: {error}\n"
+                "برنامه بسته خواهد شد."
+            )
+            print(sanitize_log_message(f"CRITICAL_ERROR_INIT_CONFIG: {critical_error_msg}"))
             QMessageBox.critical(self, "خطای بحرانی در تنظیمات", critical_error_msg)
             sys.exit(1)
+
+        self.translation_engine = (translation_engine or "gemini").strip().lower()
+        if self.translation_engine not in {"gemini", "local"}:
+            raise ValueError(f"موتور ترجمه ناشناخته است: {translation_engine}")
+        if self.translation_engine == "local" and _TRANSLATION_HANDLER_IMPORT_ERROR is not None:
+            raise RuntimeError(
+                "موتور محلی به دلیل خطای import ماژول TranslationHandler قابل راه‌اندازی نیست: "
+                f"{_TRANSLATION_HANDLER_IMPORT_ERROR}"
+            ) from _TRANSLATION_HANDLER_IMPORT_ERROR
+
+        self._close_confirmed = False
+        self._close_pending = False
+        self._telegram_connect_in_progress = False
+        self._telegram_disconnect_in_progress = False
+        self._telegram_disconnect_complete = False
+        self._pending_auto_proxy_endpoint = None
 
         self._log(f"برنامه {constants.APP_NAME} (v{constants.APP_VERSION}) شروع به کار کرد.", constants.LOG_LEVEL_APP_LIFECYCLE)
 
         # 2. ایجاد پوشه‌های لازم
         self._create_necessary_directories()
 
-        self._log(f"مسیر فایل لاگ برنامه: {self.config_manager.get_log_filepath()}", constants.LOG_LEVEL_DEBUG)
-        self._log(f"مسیر پوشه داده‌های برنامه: {self.config_manager.get_data_dir()}", constants.LOG_LEVEL_DEBUG)
+        self._log("مسیر فایل Log برنامه تنظیم شد؛ مسیر خصوصی مخفی است.", constants.LOG_LEVEL_DEBUG)
+        self._log("پوشه داده‌های برنامه تنظیم شد؛ مسیر خصوصی مخفی است.", constants.LOG_LEVEL_DEBUG)
 
         # 3. مقداردهی اولیه DatabaseManager
         try:
@@ -117,28 +144,43 @@ class LocalTranslatorApp(QMainWindow):
             self.translation_handler = TranslationHandler(
                 config_manager=self.config_manager,
                 db_manager=self.db_manager,
-                parent=self
+                parent=self,
+                engine=self.translation_engine,
             )
-            self._log("TranslationHandler (WebSocket Client Arch) با موفقیت مقداردهی اولیه شد.", constants.LOG_LEVEL_INFO)
-            # *********************************************************************************
-            # **تغییر مهم ۱: راه‌اندازی سرویس ترجمه و اتصال WebSocket در اینجا**
-            # *********************************************************************************
-            if hasattr(self.translation_handler, 'start_service_and_connect') and callable(self.translation_handler.start_service_and_connect):
-                self._log("فراخوانی start_service_and_connect برای TranslationHandler...", constants.LOG_LEVEL_INFO)
-                self.translation_handler.start_service_and_connect()
-            else:
-                # این حالت برای Placeholder TranslationHandler است
-                self._log("TranslationHandler مقداردهی شده فاقد متد start_service_and_connect است (احتمالا Placeholder).", constants.LOG_LEVEL_WARN)
-            # *********************************************************************************
+            self._log(
+                f"TranslationHandler با موتور '{self.translation_engine}' مقداردهی اولیه شد.",
+                constants.LOG_LEVEL_INFO,
+            )
 
         except Exception as e_th:
+            if self.translation_engine == "local":
+                raise RuntimeError(
+                    f"مقداردهی اولیه موتور ترجمه محلی ناموفق بود: {type(e_th).__name__}: {e_th}"
+                ) from e_th
             self._log(f"خطای بحرانی در مقداردهی اولیه TranslationHandler: {type(e_th).__name__} - {e_th}", constants.LOG_LEVEL_CRITICAL)
             import traceback
             self._log(traceback.format_exc(), constants.LOG_LEVEL_DEBUG)
             QMessageBox.critical(self, "خطای ماژول ترجمه", f"ماژول مدیریت ترجمه به درستی بارگذاری نشد: {e_th}\nقابلیت ترجمه غیرفعال خواهد بود.")
             # اگر Placeholder TranslationHandler استفاده شده، لاگ آن قبلاً چاپ شده است.
 
-        # 5. مقداردهی اولیه TelegramManager (بدون اتصال)
+        # 5. مدیر پروکسی تلگرام (مستقل از نشست پایدار Telethon)
+        self._auto_proxy_connect_pending = False
+        self._auto_proxy_reconnect_pending = False
+        self._telegram_reconfiguration_pending = False
+        self.telegram_proxy_manager = TelegramProxyManager(
+            self.config_manager,
+            logger_callback=self._log,
+            parent=self,
+        )
+        self.telegram_proxy_manager.status_changed.connect(self._handle_proxy_status)
+        self.telegram_proxy_manager.pool_updated.connect(self._handle_proxy_pool_updated)
+        self.telegram_proxy_manager.scan_progress.connect(self._handle_proxy_scan_progress)
+        self.telegram_proxy_manager.proxy_selected.connect(self._handle_auto_proxy_selected)
+        self.telegram_proxy_manager.scan_completed.connect(self._handle_auto_proxy_scan_completed)
+        self.telegram_proxy_manager.failover_requested.connect(self._handle_auto_proxy_failover_requested)
+        self.telegram_proxy_manager.shutdown_complete.connect(self._resume_close_after_proxy_shutdown)
+
+        # 6. مقداردهی اولیه TelegramManager (بدون اتصال)
         self.telegram_manager = None
         self._initialize_telegram_manager()
         if self.telegram_manager:
@@ -147,7 +189,7 @@ class LocalTranslatorApp(QMainWindow):
             self._log("TelegramManager به دلیل تنظیمات ناقص یا نامعتبر مقداردهی اولیه نشد.", constants.LOG_LEVEL_WARN)
 
 
-        # 6. نمونه‌سازی EmojiPickerDialog
+        # 7. نمونه‌سازی EmojiPickerDialog
         try:
             self.emoji_picker = EmojiPickerDialog(self)
             self._log("EmojiPickerDialog initialized successfully.", constants.LOG_LEVEL_DEBUG)
@@ -157,18 +199,18 @@ class LocalTranslatorApp(QMainWindow):
             QMessageBox.warning(self, "خطای رابط کاربری", "امکان بارگذاری انتخابگر ایموجی وجود ندارد. این قابلیت غیرفعال خواهد بود.")
 
 
-        # 7. مقداردهی اولیه اجزای UI
+        # 8. مقداردهی اولیه اجزای UI
         self._init_ui_components()
         self._log("UI components initialized.", constants.LOG_LEVEL_DEBUG)
 
-        # 8. تنظیم Layout اصلی پنجره
+        # 9. تنظیم Layout اصلی پنجره
         self._setup_main_window_layout()
         self._log("Main window layout setup complete.", constants.LOG_LEVEL_DEBUG)
 
-        # 9. اتصال سیگنال‌ها به اسلات‌ها
+        # 10. اتصال سیگنال‌ها به اسلات‌ها
         self._setup_connections()
 
-        # 10. تنظیمات و متغیرهای وضعیت اولیه برنامه
+        # 11. تنظیمات و متغیرهای وضعیت اولیه برنامه
         self.current_selected_chat_id = None
         self.current_selected_chat_title = "هیچ چتی انتخاب نشده"
         self._bulk_translation_in_progress = False
@@ -181,16 +223,63 @@ class LocalTranslatorApp(QMainWindow):
         self._log("بارگذاری اولیه لیست چت‌ها از دیتابیس برای سایدبار...", constants.LOG_LEVEL_INFO)
         self._load_and_populate_sidebar()
 
+        # Start only after all UI components, state and signal connections are ready.
+        if self.translation_handler and hasattr(self.translation_handler, "start_service_and_connect"):
+            self.translation_handler.start_service_and_connect()
+
         self._log("تمام ماژول‌ها و اجزا مقداردهی اولیه شدند. برنامه آماده است.", constants.LOG_LEVEL_APP_LIFECYCLE)
+
+    @pyqtSlot(str)
+    def _handle_local_model_failed(self, error_message: str):
+        """Offer a safe retry or an application restart with another engine."""
+        if self._close_pending or self.translation_engine != "local":
+            return
+
+        dialog = QMessageBox(self)
+        dialog.setIcon(QMessageBox.Icon.Critical)
+        dialog.setWindowTitle("خطا در موتور ترجمه محلی")
+        dialog.setText("مدل محلی آماده نشد و ترجمه با این موتور انجام نمی‌شود.")
+        dialog.setInformativeText(
+            f"{str(error_message)[:1800]}\n\n"
+            "می‌توانید دوباره تلاش کنید یا برنامه را ببندید و در اجرای بعدی Gemini را انتخاب کنید."
+        )
+        retry_button = dialog.addButton(
+            "تلاش مجدد",
+            QMessageBox.ButtonRole.AcceptRole,
+        )
+        change_engine_button = dialog.addButton(
+            "خروج برای انتخاب موتور دیگر",
+            QMessageBox.ButtonRole.DestructiveRole,
+        )
+        dialog.addButton("فعلاً نه", QMessageBox.ButtonRole.RejectRole)
+        dialog.exec()
+
+        clicked = dialog.clickedButton()
+        if clicked is retry_button:
+            if not self.translation_handler.retry_local_model():
+                QMessageBox.warning(
+                    self,
+                    "تلاش مجدد ممکن نیست",
+                    "Worker قبلی هنوز در حال پایان است یا برنامه در حال خاموش شدن است.",
+                )
+        elif clicked is change_engine_button:
+            self.close()
+
+    @pyqtSlot()
+    def _resume_close_after_local_worker_stopped(self):
+        if self._close_pending:
+            self._close_pending = False
+            QTimer.singleShot(0, self.close)
 
     def _create_necessary_directories(self):
         """ایجاد پوشه‌های لازم و نمایش خطای دقیق در صورت شکست."""
         try:
             # این بخش بدون تغییر باقی می‌ماند
-            chrome_user_data_path = self.config_manager.get_chrome_user_data_dir()
             self.media_cache_dir = os.path.join(self.config_manager.get_data_dir(), "media_cache")
             self.profile_photos_cache_dir = os.path.join(self.media_cache_dir, "profile_photos")
-            dirs_to_create = [self.media_cache_dir, self.profile_photos_cache_dir, chrome_user_data_path]
+            dirs_to_create = [self.media_cache_dir, self.profile_photos_cache_dir]
+            if self.translation_engine == "gemini":
+                dirs_to_create.append(self.config_manager.get_chrome_user_data_dir())
 
             for dir_path in dirs_to_create:
                 if dir_path and not os.path.exists(dir_path): # اطمینان از اینکه مسیر خالی نیست
@@ -255,6 +344,223 @@ class LocalTranslatorApp(QMainWindow):
             self.input_area_widget.set_enabled_input(False)
 
 
+    def _get_telegram_api_credentials(self):
+        api_id = self.config_manager.get_setting("Telegram", "api_id", "", str).strip()
+        api_hash = self.config_manager.get_setting("Telegram", "api_hash", "", str).strip()
+        phone_number = self.config_manager.get_setting("Telegram", "phone_number", "", str).strip()
+        return api_id, api_hash, phone_number
+
+    @pyqtSlot(str)
+    def _handle_proxy_status(self, message: str):
+        self.statusBar().showMessage(str(message), 15_000)
+
+    @pyqtSlot(int, int, int)
+    def _handle_proxy_scan_progress(self, completed: int, total: int, active: int):
+        message = (
+            f"آزمایش پروکسی‌های تلگرام: {completed}/{total} بررسی‌شده؛ "
+            f"{active} Worker فعال (حداکثر ۱۶)."
+        )
+        self.statusBar().showMessage(message)
+        self.telegram_connection_status_signal.emit(message)
+
+    @pyqtSlot(int, int, str)
+    def _handle_proxy_pool_updated(self, count: int, source_count: int, message: str):
+        if self._auto_proxy_connect_pending:
+            if count > 0:
+                api_id, api_hash, _ = self._get_telegram_api_credentials()
+                self.telegram_proxy_manager.refresh_proxies(api_id, api_hash, queue_if_busy=True)
+            else:
+                self._auto_proxy_connect_pending = False
+                self.telegram_connection_status_signal.emit("هیچ پروکسی معتبری در منابع دریافت نشد.")
+
+    @pyqtSlot(dict)
+    def _handle_auto_proxy_selected(self, endpoint: dict):
+        if (
+            self.config_manager.get_telegram_proxy_mode() != "automatic"
+            or self._close_pending
+            or self._telegram_reconfiguration_pending
+        ):
+            return
+        if self._telegram_connect_in_progress or self._telegram_disconnect_in_progress:
+            self._pending_auto_proxy_endpoint = dict(endpoint)
+            self.telegram_connection_status_signal.emit(
+                "پروکسی جدید انتخاب شد؛ پس از پایان عملیات فعلی تلگرام اعمال می‌شود."
+            )
+            return
+        if self.telegram_manager and self.telegram_manager.is_connected():
+            self._auto_proxy_connect_pending = True
+            self._auto_proxy_reconnect_pending = True
+            self.telegram_connection_status_signal.emit(
+                f"پروکسی جدید {endpoint.get('host')}:{endpoint.get('port')} انتخاب شد؛ "
+                "در حال تعویض امن اتصال تلگرام..."
+            )
+            asyncio.create_task(self._switch_connected_session_to_selected_proxy(endpoint))
+            return
+        asyncio.create_task(self._apply_selected_auto_proxy(endpoint))
+
+    async def _switch_connected_session_to_selected_proxy(self, endpoint: dict):
+        self.telegram_proxy_manager.stop_health_monitor()
+        previous = self.telegram_manager
+        if previous is not None:
+            try:
+                await self._disconnect_telegram_manager_safely(previous)
+            except Exception as error:
+                self._auto_proxy_connect_pending = False
+                self._auto_proxy_reconnect_pending = False
+                self.telegram_connection_status_signal.emit(
+                    "اتصال قبلی تلگرام به‌طور امن بسته نشد؛ تعویض پروکسی متوقف شد."
+                )
+                self._log(
+                    f"تعویض پروکسی به دلیل بسته‌نشدن session متوقف شد: {type(error).__name__}",
+                    constants.LOG_LEVEL_ERROR,
+                )
+                return
+        self.telegram_manager = None
+        self._initialize_telegram_manager()
+        if self.telegram_manager is None:
+            self._auto_proxy_connect_pending = False
+            self._auto_proxy_reconnect_pending = False
+            self.telegram_connection_status_signal.emit("پروکسی جدید انتخاب شد، اما TelegramManager آماده نیست.")
+            return
+        self._auto_proxy_connect_pending = False
+        self._auto_proxy_reconnect_pending = False
+        await self._connect_to_telegram_async(auto_proxy_attempt=True)
+
+    async def _apply_selected_auto_proxy(self, endpoint: dict):
+        previous = self.telegram_manager
+        if previous is not None:
+            try:
+                await self._disconnect_telegram_manager_safely(previous)
+            except Exception as error:
+                self._auto_proxy_connect_pending = False
+                self._auto_proxy_reconnect_pending = False
+                self.telegram_connection_status_signal.emit(
+                    "نشست قبلی تلگرام بسته نشد؛ برای جلوگیری از تداخل session، پروکسی جدید اعمال نشد."
+                )
+                self._log(
+                    f"بستن نشست قبلی قبل از اعمال پروکسی جدید ناموفق بود: {type(error).__name__}",
+                    constants.LOG_LEVEL_ERROR,
+                )
+                return
+        self.telegram_manager = None
+        self._initialize_telegram_manager()
+        if self.telegram_manager is None:
+            self._auto_proxy_connect_pending = False
+            self._auto_proxy_reconnect_pending = False
+            self.telegram_connection_status_signal.emit("پروکسی انتخاب شد، اما مدیر تلگرام آماده نیست.")
+            return
+        if self._auto_proxy_connect_pending or self._auto_proxy_reconnect_pending:
+            self._auto_proxy_connect_pending = False
+            self._auto_proxy_reconnect_pending = False
+            self.telegram_connection_status_signal.emit(
+                f"پروکسی {endpoint.get('host')}:{endpoint.get('port')} انتخاب شد؛ در حال اتصال واقعی..."
+            )
+            await self._connect_to_telegram_async(auto_proxy_attempt=True)
+
+    async def _reinitialize_and_connect_auto_proxy(self):
+        previous = self.telegram_manager
+        if previous is not None:
+            try:
+                await self._disconnect_telegram_manager_safely(previous)
+            except Exception as error:
+                self.telegram_connection_status_signal.emit(
+                    "نشست قبلی بسته نشد؛ اتصال با پروکسی جدید شروع نشد."
+                )
+                self._log(
+                    f"بستن نشست قبلی برای اتصال مجدد ناموفق بود: {type(error).__name__}",
+                    constants.LOG_LEVEL_ERROR,
+                )
+                return
+        self.telegram_manager = None
+        self._initialize_telegram_manager()
+        if self.telegram_manager is not None:
+            await self._connect_to_telegram_async(auto_proxy_attempt=True)
+
+    @pyqtSlot(bool, str)
+    def _handle_auto_proxy_scan_completed(self, success: bool, message: str):
+        if success:
+            return
+        if self._auto_proxy_connect_pending or self._auto_proxy_reconnect_pending:
+            self._auto_proxy_connect_pending = False
+            self._auto_proxy_reconnect_pending = False
+            self.telegram_connection_status_signal.emit("پروکسی متصل پیدا نشد؛ اتصال مستقیم انجام نمی‌شود.")
+            QMessageBox.warning(
+                self,
+                "پروکسی تلگرام پیدا نشد",
+                f"{message}\n\nبرای جلوگیری از اتصال مستقیم ناخواسته، اتصال تلگرام متوقف شد.",
+            )
+
+    @pyqtSlot(dict)
+    def _handle_auto_proxy_failover_requested(self, failed_endpoint: dict):
+        if (
+            self.config_manager.get_telegram_proxy_mode() != "automatic"
+            or self._close_pending
+            or self._telegram_reconfiguration_pending
+        ):
+            return
+        if self._telegram_connect_in_progress or self._telegram_disconnect_in_progress:
+            QTimer.singleShot(
+                250,
+                lambda endpoint=dict(failed_endpoint): self._handle_auto_proxy_failover_requested(endpoint),
+            )
+            return
+        self._auto_proxy_connect_pending = True
+        self._auto_proxy_reconnect_pending = True
+        asyncio.create_task(self._disconnect_and_scan_auto_proxy())
+
+    async def _disconnect_and_scan_auto_proxy(self):
+        if self._close_pending or self._telegram_reconfiguration_pending:
+            return
+        self.telegram_proxy_manager.stop_health_monitor()
+        previous = self.telegram_manager
+        if previous is not None:
+            try:
+                await self._disconnect_telegram_manager_safely(previous)
+            except Exception as error:
+                self._auto_proxy_connect_pending = False
+                self._auto_proxy_reconnect_pending = False
+                self.telegram_connection_status_signal.emit(
+                    "نشست قبلی تلگرام بسته نشد؛ failover متوقف شد تا session هم‌زمان باز نشود."
+                )
+                self._log(
+                    f"قطع اتصال نشست قبل از failover ناموفق بود: {type(error).__name__}",
+                    constants.LOG_LEVEL_ERROR,
+                )
+                return
+        self.telegram_manager = None
+        api_id, api_hash, _ = self._get_telegram_api_credentials()
+        self.telegram_proxy_manager.refresh_proxies(api_id, api_hash, queue_if_busy=True)
+
+    async def _handle_auto_proxy_connection_failure(self, error):
+        if self._close_pending or self._telegram_reconfiguration_pending:
+            return
+        self._log(
+            f"پروکسی منتخب در اتصال واقعی Telethon رد شد: {type(error).__name__}: {error}",
+            constants.LOG_LEVEL_WARN,
+        )
+        self.telegram_proxy_manager.stop_health_monitor()
+        previous = self.telegram_manager
+        if previous is not None:
+            try:
+                await self._disconnect_telegram_manager_safely(previous)
+            except Exception as disconnect_error:
+                self._auto_proxy_connect_pending = False
+                self.telegram_connection_status_signal.emit(
+                    "نشست قبلی بسته نشد؛ برای جلوگیری از تداخل session، جست‌وجوی جایگزین متوقف شد."
+                )
+                self._log(
+                    f"بستن کلاینت قبلی قبل از رد پروکسی ناموفق بود: "
+                    f"{type(disconnect_error).__name__}",
+                    constants.LOG_LEVEL_ERROR,
+                )
+                return
+        self.telegram_manager = None
+        self.telegram_user_info_signal.emit(False, "")
+        self._auto_proxy_connect_pending = True
+        self.telegram_proxy_manager.reject_active_proxy(str(error))
+        api_id, api_hash, _ = self._get_telegram_api_credentials()
+        self.telegram_proxy_manager.refresh_proxies(api_id, api_hash, queue_if_busy=True)
+
     def _initialize_telegram_manager(self):
         """مقداردهی اولیه TelegramManager بر اساس تنظیمات فعلی. اتصال برقرار نمی‌کند."""
         try:
@@ -270,41 +576,55 @@ class LocalTranslatorApp(QMainWindow):
             api_id = int(api_id_str) # تبدیل به int پس از بررسی عدم خالی بودن
             
             proxy_config_dict = None
-            proxy_is_enabled = self.config_manager.get_setting("TelegramProxy", "enabled", False, bool)
-            if proxy_is_enabled:
-                proxy_type = self.config_manager.get_setting("TelegramProxy","type", "socks5", str).lower() # اطمینان از حروف کوچک
-                proxy_addr = self.config_manager.get_setting("TelegramProxy","address", "127.0.0.1", str)
-                proxy_port_str = self.config_manager.get_setting("TelegramProxy","port", "1080", str)
-                proxy_username = self.config_manager.get_setting("TelegramProxy","username", "", str)
-                proxy_password = self.config_manager.get_setting("TelegramProxy","password", "", str)
-                if proxy_addr.strip() and proxy_port_str.strip():
-                    try:
-                        proxy_port = int(proxy_port_str)
-                        if not (1 <= proxy_port <= 65535): raise ValueError("پورت پروکسی خارج از محدوده ۱-۶۵۵۳۵ است")
-                        
-                        # تبدیل نوع پروکسی به چیزی که Telethon انتظار دارد (رشته یا tuple/dict)
-                        # Telethon از 'socks4', 'socks5', 'http' پشتیبانی می‌کند.
-                        # MTProto proxy از طریق ('mtproxy', host, port, secret) تنظیم می‌شود که اینجا پوشش داده نشده.
-                        if proxy_type not in ['socks4', 'socks5', 'http']:
-                            self._log(f"نوع پروکسی '{proxy_type}' پشتیبانی نمی‌شود. از socks5 به عنوان پیش‌فرض استفاده می‌شود.", constants.LOG_LEVEL_WARN)
-                            proxy_type_for_telethon = 'socks5'
-                        else:
-                            proxy_type_for_telethon = proxy_type
-
-                        proxy_config_dict = {
-                            'proxy_type': proxy_type_for_telethon,
-                            'addr': proxy_addr,
-                            'port': proxy_port
-                        }
-                        if proxy_username.strip(): proxy_config_dict['username'] = proxy_username
-                        if proxy_password: proxy_config_dict['password'] = proxy_password # Telethon خودش مدیریت می‌کند اگر خالی باشد
-                        self._log(f"پروکسی تلگرام فعال شد: {proxy_type_for_telethon}://{proxy_addr}:{proxy_port}", constants.LOG_LEVEL_INFO)
-                    except ValueError as ve:
-                        self._log(f"پورت پروکسی نامعتبر: '{proxy_port_str}'. خطا: {ve}. پروکسی نادیده گرفته می‌شود.", constants.LOG_LEVEL_ERROR)
-                else:
-                    self._log("آدرس یا پورت پروکسی برای تلگرام ناقص است. پروکسی نادیده گرفته می‌شود.", constants.LOG_LEVEL_WARN)
+            proxy_mode = self.config_manager.get_telegram_proxy_mode()
+            if proxy_mode == "automatic":
+                active_proxy = self.config_manager.get_telegram_proxy_active()
+                if not active_proxy:
+                    self._log(
+                        "حالت پروکسی خودکار فعال است، اما هنوز پروکسی تأییدشده‌ای انتخاب نشده؛ "
+                        "اتصال مستقیم غیرفعال می‌ماند.",
+                        constants.LOG_LEVEL_WARN,
+                    )
+                    self.telegram_manager = None
+                    return
+                proxy_config_dict = build_telethon_proxy_config(
+                    active_proxy.get("protocol", "socks5"),
+                    active_proxy.get("host", ""),
+                    active_proxy.get("port", 0),
+                )
+                self._log(
+                    f"پروکسی خودکار منتخب: {active_proxy.get('host')}:{active_proxy.get('port')}",
+                    constants.LOG_LEVEL_INFO,
+                )
             else:
-                self._log("پروکسی تلگرام غیرفعال است.", constants.LOG_LEVEL_DEBUG)
+                proxy_is_enabled = self.config_manager.get_setting("TelegramProxy", "enabled", False, bool)
+                if proxy_is_enabled:
+                    proxy_type = self.config_manager.get_setting("TelegramProxy", "type", "socks5", str).lower()
+                    proxy_addr = self.config_manager.get_setting("TelegramProxy", "address", "", str).strip()
+                    proxy_port_str = self.config_manager.get_setting("TelegramProxy", "port", "", str).strip()
+                    proxy_username = self.config_manager.get_setting("TelegramProxy", "username", "", str)
+                    proxy_password = self.config_manager.get_setting("TelegramProxy", "password", "", str)
+                    if not proxy_addr or not proxy_port_str:
+                        self._log(
+                            "پروکسی دستی فعال است، اما آدرس یا پورت خالی است؛ اتصال مستقیم انجام نمی‌شود.",
+                            constants.LOG_LEVEL_ERROR,
+                        )
+                        self.telegram_manager = None
+                        return
+                    proxy_config_dict = build_telethon_proxy_config(
+                        proxy_type,
+                        proxy_addr,
+                        int(proxy_port_str),
+                        proxy_username,
+                        proxy_password,
+                        allow_private_ip_literal=True,
+                    )
+                    self._log(
+                        f"پروکسی دستی فعال شد: {proxy_type}://{proxy_addr}:{int(proxy_port_str)}",
+                        constants.LOG_LEVEL_INFO,
+                    )
+                else:
+                    self._log("پروکسی دستی غیرفعال است؛ اتصال مستقیم مطابق تنظیمات دستی مجاز است.", constants.LOG_LEVEL_DEBUG)
 
             # ایجاد session_name از نام برنامه
             session_file_name = f"{constants.APP_NAME.lower().replace(' ', '_')}_telegram.session"
@@ -319,6 +639,11 @@ class LocalTranslatorApp(QMainWindow):
             )
             # لاگ ایجاد موفق در خود __init__ زده شده.
 
+        except ProxyEndpointError as e_proxy:
+            self._log(f"پروکسی به دلیل اعتبارسنجی DNS/IP رد شد: {e_proxy}", constants.LOG_LEVEL_ERROR)
+            if proxy_mode == "automatic":
+                self.telegram_proxy_manager.reject_active_proxy(str(e_proxy))
+            self.telegram_manager = None
         except ValueError: # فقط برای تبدیل api_id_str به int
             self._log(f"خطا: API ID تلگرام باید یک عدد صحیح باشد (مقدار داده شده: '{api_id_str}'). TelegramManager ایجاد نشد.", constants.LOG_LEVEL_CRITICAL)
             self.telegram_manager = None
@@ -329,12 +654,13 @@ class LocalTranslatorApp(QMainWindow):
             self.telegram_manager = None
 
     def _log(self, message: str, level: str = constants.LOG_LEVEL_INFO):
+        message = sanitize_log_message(message)
         log_filepath_val = None
         if hasattr(self, 'config_manager') and self.config_manager:
             try:
                 log_filepath_val = self.config_manager.get_log_filepath()
             except Exception as e_cfg_log: # اگر get_log_filepath خطا دهد (بعید است با ساختار جدید)
-                 print(f"INTERNAL LOGGING ERROR: Could not get log_filepath from config_manager: {e_cfg_log}")
+                 print(sanitize_log_message(f"INTERNAL LOGGING ERROR: Could not get log_filepath from config_manager: {type(e_cfg_log).__name__}"))
 
         log_to_console_and_file(
             message=message, level=level,
@@ -350,7 +676,7 @@ class LocalTranslatorApp(QMainWindow):
             except RuntimeError: # اگر ویجت از بین رفته باشد (مثلاً هنگام بسته شدن برنامه)
                 pass
             except Exception as e_emit_log: # سایر خطاهای احتمالی در emit
-                 print(f"ERROR emitting log to widget: {e_emit_log}")
+                 print(sanitize_log_message(f"ERROR emitting log to widget: {type(e_emit_log).__name__}"))
 
 
     def _init_ui_components(self):
@@ -382,6 +708,14 @@ class LocalTranslatorApp(QMainWindow):
                 self.translation_handler.translation_queue_status_signal.connect(self._handle_translation_queue_status)
                 # ADD THIS NEW CONNECTION
                 self.translation_handler.gemini_warmup_status_signal.connect(self._handle_gemini_warmup_status)
+                if hasattr(self.translation_handler, "local_model_failed"):
+                    self.translation_handler.local_model_failed.connect(
+                        self._handle_local_model_failed
+                    )
+                if hasattr(self.translation_handler, "local_worker_stopped"):
+                    self.translation_handler.local_worker_stopped.connect(
+                        self._resume_close_after_local_worker_stopped
+                    )
                 self._log("سیگنال‌های TranslationHandler با موفقیت متصل شدند.", constants.LOG_LEVEL_DEBUG)
             except Exception as e_th_connect:
                 self._log(f"خطا در اتصال سیگنال‌های TranslationHandler: {e_th_connect}", constants.LOG_LEVEL_ERROR)
@@ -531,11 +865,43 @@ class LocalTranslatorApp(QMainWindow):
         else:
             self._log("DatabaseManager برای بارگذاری سایدبار در دسترس نیست.", constants.LOG_LEVEL_ERROR)
 
-    # متد _handle_connect_disconnect_telegram و توابع async آن (_connect_to_telegram_async, _disconnect_from_telegram_async)
-    # نیاز به تغییر ندارند مگر اینکه بخواهید وضعیت TranslationHandler را هم در اینجا مدیریت کنید (که بهتر است در خود TranslationHandler باشد)
-    # (کد این بخش‌ها از نسخه قبلی شما کپی شده و بدون تغییر عمده باقی می‌ماند)
+    # چرخه اتصال تلگرام با توجه به حالت Manual/Automatic مدیریت می‌شود؛
+    # در حالت Automatic، انتخاب، تأیید اتصال واقعی و failover نیز از همین مسیر هماهنگ می‌شوند.
     @pyqtSlot()
     def _handle_connect_disconnect_telegram(self):
+        if self._telegram_connect_in_progress or self._telegram_disconnect_in_progress:
+            self.telegram_connection_status_signal.emit(
+                "یک عملیات اتصال یا قطع اتصال تلگرام در حال انجام است؛ از اجرای هم‌زمان جلوگیری شد."
+            )
+            return
+        if self._close_pending:
+            return
+        if self._telegram_reconfiguration_pending:
+            self.telegram_connection_status_signal.emit("در حال اعمال تنظیمات جدید تلگرام؛ کمی صبر کنید.")
+            return
+        if self.config_manager.get_telegram_proxy_mode() == "automatic" and not self.telegram_manager:
+            api_id, api_hash, phone_number = self._get_telegram_api_credentials()
+            if not api_id.isdigit() or not api_hash or not phone_number:
+                QMessageBox.warning(
+                    self,
+                    "تنظیمات تلگرام ناقص است",
+                    "برای انتخاب و آزمایش پروکسی، ابتدا API ID، API Hash و شماره تلفن را در تنظیمات تکمیل کنید.",
+                )
+                self._open_settings_dialog()
+                return
+            self._auto_proxy_connect_pending = True
+            self.telegram_connection_status_signal.emit("در حال آماده‌سازی پروکسی خودکار تلگرام...")
+            if self.telegram_proxy_manager.get_pool_count() == 0:
+                started = self.telegram_proxy_manager.fetch_proxies()
+                if not started and not self.telegram_proxy_manager.is_busy:
+                    self._auto_proxy_connect_pending = False
+                    self.telegram_connection_status_signal.emit(
+                        "واکشی منابع پروکسی شروع نشد؛ registry را در تنظیمات بررسی کنید."
+                    )
+            else:
+                self.telegram_proxy_manager.refresh_proxies(api_id, api_hash, queue_if_busy=True)
+            return
+
         if not self.telegram_manager:
             self._log("TelegramManager مقداردهی اولیه نشده است. بررسی تنظیمات...", constants.LOG_LEVEL_ERROR)
             QMessageBox.warning(self, "خطای تلگرام", "مدیر تلگرام به درستی مقداردهی اولیه نشده. لطفاً تنظیمات API تلگرام را بررسی کنید.")
@@ -547,6 +913,14 @@ class LocalTranslatorApp(QMainWindow):
             if reply == QMessageBox.StandardButton.Yes: self._open_settings_dialog()
             return
 
+        if (
+            self.config_manager.get_telegram_proxy_mode() == "automatic"
+            and self.telegram_manager
+            and not self.telegram_manager.is_connected()
+        ):
+            asyncio.create_task(self._reinitialize_and_connect_auto_proxy())
+            return
+
         if self.telegram_manager.is_connected():
             self._log("درخواست قطع اتصال از تلگرام...", constants.LOG_LEVEL_INFO)
             self.telegram_connection_status_signal.emit("در حال قطع اتصال...")
@@ -556,7 +930,50 @@ class LocalTranslatorApp(QMainWindow):
             self.telegram_connection_status_signal.emit("در حال اتصال...")
             asyncio.create_task(self._connect_to_telegram_async())
 
+    async def _disconnect_telegram_manager_safely(self, manager):
+        """Serialize access to the persistent Telethon session while closing it."""
+        if manager is None:
+            return
+        if self._telegram_disconnect_in_progress:
+            raise TelegramManagerError(
+                "A Telegram session close is already in progress; refusing a concurrent close."
+            )
+        self._telegram_disconnect_in_progress = True
+        try:
+            await manager.disconnect()
+        finally:
+            self._telegram_disconnect_in_progress = False
+            if self._pending_auto_proxy_endpoint and not self._close_pending and not self._telegram_reconfiguration_pending:
+                endpoint = self._pending_auto_proxy_endpoint
+                self._pending_auto_proxy_endpoint = None
+                QTimer.singleShot(
+                    0,
+                    lambda endpoint=endpoint: self._handle_auto_proxy_selected(endpoint),
+                )
+            if self._close_pending:
+                QTimer.singleShot(0, self.close)
+
     async def _disconnect_from_telegram_async(self):
+        if self._telegram_disconnect_in_progress:
+            return
+        self._telegram_disconnect_in_progress = True
+        try:
+            await self._perform_telegram_disconnect_async()
+        finally:
+            self._telegram_disconnect_in_progress = False
+            if self._pending_auto_proxy_endpoint and not self._close_pending and not self._telegram_reconfiguration_pending:
+                endpoint = self._pending_auto_proxy_endpoint
+                self._pending_auto_proxy_endpoint = None
+                QTimer.singleShot(
+                    0,
+                    lambda endpoint=endpoint: self._handle_auto_proxy_selected(endpoint),
+                )
+            if self._close_pending:
+                QTimer.singleShot(0, self.close)
+
+    async def _perform_telegram_disconnect_async(self):
+        if self.telegram_proxy_manager:
+            self.telegram_proxy_manager.stop_health_monitor()
         if self.telegram_manager:
             try:
                 await self.telegram_manager.disconnect()
@@ -580,7 +997,30 @@ class LocalTranslatorApp(QMainWindow):
             self.telegram_connection_status_signal.emit("مدیر تلگرام ناموجود")
 
 
-    async def _connect_to_telegram_async(self):
+    async def _connect_to_telegram_async(self, auto_proxy_attempt: bool = False):
+        if self._telegram_connect_in_progress or self._telegram_disconnect_in_progress:
+            self.telegram_connection_status_signal.emit(
+                "اتصال یا قطع اتصال دیگری در حال انجام است؛ درخواست تکراری نادیده گرفته شد."
+            )
+            return False
+        if self._close_pending or self._telegram_reconfiguration_pending:
+            return False
+        self._telegram_connect_in_progress = True
+        try:
+            return await self._perform_telegram_connect_async(auto_proxy_attempt)
+        finally:
+            self._telegram_connect_in_progress = False
+            if self._pending_auto_proxy_endpoint and not self._close_pending and not self._telegram_reconfiguration_pending:
+                endpoint = self._pending_auto_proxy_endpoint
+                self._pending_auto_proxy_endpoint = None
+                QTimer.singleShot(
+                    0,
+                    lambda endpoint=endpoint: self._handle_auto_proxy_selected(endpoint),
+                )
+            if self._close_pending:
+                QTimer.singleShot(0, self.close)
+
+    async def _perform_telegram_connect_async(self, auto_proxy_attempt: bool = False):
         if not self.telegram_manager:
             self.telegram_connection_status_signal.emit("مدیر تلگرام نامعتبر")
             self.telegram_user_info_signal.emit(False, "")
@@ -594,7 +1034,10 @@ class LocalTranslatorApp(QMainWindow):
             if success:
                 me = await self.telegram_manager.get_me()
                 username = me.username if me and hasattr(me, 'username') and me.username else (me.first_name if me and hasattr(me, 'first_name') else "کاربر")
-                self._log(f"اتصال به تلگرام موفقیت آمیز بود. کاربر: {username}", constants.LOG_LEVEL_SUCCESS)
+                self._log("اتصال به تلگرام با موفقیت احراز هویت شد.", constants.LOG_LEVEL_SUCCESS)
+                if self.config_manager.get_telegram_proxy_mode() == "automatic":
+                    api_id, api_hash, _ = self._get_telegram_api_credentials()
+                    self.telegram_proxy_manager.start_health_monitor(api_id, api_hash)
                 self.telegram_connection_status_signal.emit(f"متصل به عنوان: {username}")
                 self.telegram_user_info_signal.emit(True, username)
                 self._log("اتصال موفق. شروع واکشی لیست چت‌ها از API...", constants.LOG_LEVEL_INFO)
@@ -622,6 +1065,18 @@ class LocalTranslatorApp(QMainWindow):
             self.telegram_user_info_signal.emit(False, "")
             QMessageBox.critical(self, "خطای احراز هویت تلگرام", str(e))
         except (ConnectionError, TelegramManagerError, ProxyError) as e_conn:
+            # Fail over only on a positively identified proxy transport failure.
+            proxy_connection_failed = isinstance(e_conn, ProxyError)
+            if (
+                self.config_manager.get_telegram_proxy_mode() == "automatic"
+                and proxy_connection_failed
+                and self.telegram_proxy_manager.get_active_proxy()
+            ):
+                asyncio.create_task(self._handle_auto_proxy_connection_failure(e_conn))
+                self.telegram_connection_status_signal.emit(
+                    "پروکسی منتخب در اتصال واقعی ناموفق بود؛ در حال یافتن جایگزین..."
+                )
+                return
             error_type_name = type(e_conn).__name__
             self._log(f"خطای {error_type_name} در اتصال به تلگرام: {e_conn}", constants.LOG_LEVEL_ERROR)
             self.telegram_connection_status_signal.emit(f"خطای {error_type_name}: {str(e_conn)[:50]}...")
@@ -669,9 +1124,9 @@ class LocalTranslatorApp(QMainWindow):
                             )
                             if downloaded_path:
                                 profile_photo_local_path = downloaded_path
-                                self._log(f"عکس پروفایل برای چت '{title}' در '{profile_photo_local_path}' ذخیره/به‌روز شد.", constants.LOG_LEVEL_DEBUG)
+                                self._log("عکس پروفایل چت ذخیره/به‌روز شد؛ عنوان چت و مسیر فایل مخفی هستند.", constants.LOG_LEVEL_DEBUG)
                         except Exception as e_photo_dl:
-                            self._log(f"خطا در دانلود عکس پروفایل چت '{title}': {e_photo_dl}", constants.LOG_LEVEL_ERROR)
+                            self._log(f"خطا در دانلود عکس پروفایل چت: {type(e_photo_dl).__name__}.", constants.LOG_LEVEL_ERROR)
                     
                     last_msg_telethon_obj = dialog_info.get('message')
                     last_msg_date_ts = None
@@ -710,7 +1165,7 @@ class LocalTranslatorApp(QMainWindow):
     async def _refresh_active_chat_after_reconnect(self):
         if not self.current_selected_chat_id:
             return
-        self._log(f"رفرش چت فعال ({self.current_selected_chat_title}) پس از اتصال مجدد...", constants.LOG_LEVEL_INFO)
+        self._log("رفرش چت فعال پس از اتصال مجدد...", constants.LOG_LEVEL_INFO)
         # واکشی پیام‌های جدیدتر از آخرین پیام موجود در دیتابیس
         newest_message_in_db = self.db_manager.get_messages_for_chat(self.current_selected_chat_id, limit=1, sort_order="DESC")
         min_id_for_api_refresh = 0 # اگر پیامی در DB نیست، همه را بگیر
@@ -729,7 +1184,7 @@ class LocalTranslatorApp(QMainWindow):
 
     @qtinter.asyncslot 
     async def _handle_chat_selected_from_sidebar(self, selected_chat_id: str, selected_chat_title: str):
-        self._log(f"کاربر چت '{selected_chat_title}' (ID: {selected_chat_id}) را از سایدبار انتخاب کرد.", constants.LOG_LEVEL_UI)
+        self._log("کاربر یک چت را از سایدبار انتخاب کرد؛ عنوان و شناسه ثبت نشدند.", constants.LOG_LEVEL_UI)
 
         # اگر چت فعال است، فقط شمارنده آن را صفر کن و از بقیه منطق صرف نظر کن
         if self.current_selected_chat_id == selected_chat_id:
@@ -756,7 +1211,7 @@ class LocalTranslatorApp(QMainWindow):
         self.current_selected_chat_id = selected_chat_id
         self.current_selected_chat_title = selected_chat_title
         self.chat_activated_timestamp[selected_chat_id] = datetime.datetime.now(datetime.timezone.utc)
-        self._log(f"چت فعال به '{selected_chat_title}' (ID: {selected_chat_id}) تغییر کرد. زمان فعال‌سازی: {self.chat_activated_timestamp[selected_chat_id].isoformat()}", constants.LOG_LEVEL_INFO)
+        self._log(f"چت فعال تغییر کرد. زمان فعال‌سازی: {self.chat_activated_timestamp[selected_chat_id].isoformat()}", constants.LOG_LEVEL_INFO)
 
         # --- صفر کردن شمارنده پیام خوانده نشده برای چت تازه انتخاب شده ---
         if self.db_manager:
@@ -801,7 +1256,7 @@ class LocalTranslatorApp(QMainWindow):
             self.db_manager.update_chat_last_interaction(selected_chat_id)
 
         # بارگذاری پیام‌های موجود در DB برای چت انتخاب شده
-        self._log(f"بارگذاری پیام‌های موجود در DB برای چت '{selected_chat_title}' (ID: {selected_chat_id})...", constants.LOG_LEVEL_DB_QUERY)
+        self._log("بارگذاری پیام‌های موجود در DB برای چت فعال...", constants.LOG_LEVEL_DB_QUERY)
         messages_from_db = []
         if self.db_manager:
             messages_from_db = self.db_manager.get_messages_for_chat(
@@ -811,19 +1266,19 @@ class LocalTranslatorApp(QMainWindow):
             )
 
         if messages_from_db:
-            self._log(f"{len(messages_from_db)} پیام از DB برای چت '{selected_chat_title}' بارگذاری شد.", constants.LOG_LEVEL_INFO)
+            self._log(f"{len(messages_from_db)} پیام از DB برای چت فعال بارگذاری شد.", constants.LOG_LEVEL_INFO)
             for msg_data in messages_from_db:
                 if hasattr(self, 'message_area_widget'):
                     self.message_area_widget.add_or_update_message(msg_data, on_load=True, add_to_top=False)
         else:
-            self._log(f"هیچ پیامی برای چت '{selected_chat_title}' در DB یافت نشد.", constants.LOG_LEVEL_INFO)
+            self._log("هیچ پیامی برای چت فعال در DB یافت نشد.", constants.LOG_LEVEL_INFO)
 
         if hasattr(self, 'message_area_widget'):
              self.message_area_widget.set_initial_load_done()
 
         # اگر تلگرام متصل است، پیام‌های جدیدتر را از API واکشی کن
         if can_interact_with_chat:
-            self._log(f"تلگرام متصل است. بررسی پیام‌های جدیدتر چت '{selected_chat_title}' از API...", constants.LOG_LEVEL_INFO)
+            self._log("تلگرام متصل است. بررسی پیام‌های جدیدتر چت فعال از API...", constants.LOG_LEVEL_INFO)
             newest_message_in_db = self.db_manager.get_messages_for_chat(selected_chat_id, limit=1, sort_order="DESC") if self.db_manager else []
             min_id_for_api_fetch = newest_message_in_db[0]['telegram_message_id'] if newest_message_in_db and newest_message_in_db[0].get('telegram_message_id') else 0
 
@@ -834,7 +1289,7 @@ class LocalTranslatorApp(QMainWindow):
                 min_id=min_id_for_api_fetch,
                 add_to_top=False
             )
-            self._log(f"واکشی پیام‌های جدیدتر چت '{selected_chat_title}' از API تکمیل شد.", constants.LOG_LEVEL_INFO)
+            self._log("واکشی پیام‌های جدیدتر چت فعال از API تکمیل شد.", constants.LOG_LEVEL_INFO)
 
             # --- حذف منطق ارسال پیام‌های ورودی ترجمه نشده (از DB و API) برای ترجمه گروهی ---
             # این پیام‌ها فقط با دکمه‌های ترجمه گروهی باید برای ترجمه ارسال شوند.
@@ -847,7 +1302,7 @@ class LocalTranslatorApp(QMainWindow):
             # --- پایان حذف منطق ---
 
         else:
-            self._log(f"تلگرام متصل نیست. از واکشی پیام‌های جدیدتر چت '{selected_chat_title}' و ارسال پیام‌های خوانده نشده برای ترجمه صرف نظر شد.", constants.LOG_LEVEL_INFO)
+            self._log("تلگرام متصل نیست؛ واکشی پیام‌های جدیدتر چت فعال و ارسال پیام‌های خوانده‌نشده برای ترجمه انجام نشد.", constants.LOG_LEVEL_INFO)
 
 
     @qtinter.asyncslot # اطمینان از اجرای آسنکرون
@@ -864,7 +1319,7 @@ class LocalTranslatorApp(QMainWindow):
             if hasattr(self.message_area_widget, 'set_loading_more_status'): self.message_area_widget.set_loading_more_status(False)
             return
 
-        self._log(f"اسکرول به بالا در چت '{self.current_selected_chat_title}'. بارگذاری پیام‌های قدیمی‌تر...", constants.LOG_LEVEL_INFO)
+        self._log("اسکرول به بالای چت فعال؛ بارگذاری پیام‌های قدیمی‌تر...", constants.LOG_LEVEL_INFO)
         if hasattr(self.message_area_widget, 'set_loading_more_status'): self.message_area_widget.set_loading_more_status(True)
 
         offset_msg_id_for_api = 0 # شناسه پیامی که باید تاریخچه از قبل آن واکشی شود
@@ -874,7 +1329,7 @@ class LocalTranslatorApp(QMainWindow):
             offset_msg_id_for_api = oldest_displayed_message_data.get("telegram_message_id")
             # اگر شناسه پیام خیلی کوچک است (مثلاً ۱)، احتمالاً به ابتدای تاریخچه رسیده‌ایم
             if offset_msg_id_for_api <= 1 and self.telegram_manager and self.telegram_manager.is_connected():
-                self._log(f"به ابتدای تاریخچه چت '{self.current_selected_chat_title}' در تلگرام رسیده‌ایم (offset_id <= 1).", constants.LOG_LEVEL_INFO)
+                self._log("به ابتدای تاریخچه چت فعال در تلگرام رسیده‌ایم (offset_id <= 1).", constants.LOG_LEVEL_INFO)
                 if hasattr(self.message_area_widget, 'set_reached_history_end'): self.message_area_widget.set_reached_history_end(True)
                 if hasattr(self.message_area_widget, 'set_loading_more_status'): self.message_area_widget.set_loading_more_status(False)
                 return
@@ -1176,7 +1631,11 @@ class LocalTranslatorApp(QMainWindow):
         # Use the message_text variable populated earlier
         # Ensure is_emoji_only check handles potential None or empty string input gracefully
         is_only_emojis_check_result = utils.is_emoji_only(message_text) if message_text else False # Added check if message_text is not empty
-        self._log(f"{log_msg_prefix} Check for incoming emoji-only bypass. Message text (starts): '{message_text[:50]}...'. is_emoji_only result: {is_only_emojis_check_result}", constants.LOG_LEVEL_DEBUG)
+        self._log(
+            f"{log_msg_prefix} Emoji-only check completed; message_length={len(message_text)}; "
+            f"is_emoji_only={is_only_emojis_check_result}.",
+            constants.LOG_LEVEL_DEBUG,
+        )
 
 
         if is_incoming and not is_from_history_fetch and is_only_emojis_check_result:
@@ -1219,7 +1678,11 @@ class LocalTranslatorApp(QMainWindow):
             self._log(f"{log_msg_prefix} Checking criteria for sending to translator:", constants.LOG_LEVEL_DEBUG)
             self._log(f"{log_msg_prefix}   is_incoming: {is_incoming}", constants.LOG_LEVEL_DEBUG)
             self._log(f"{log_msg_prefix}   not is_from_history_fetch: {not is_from_history_fetch}", constants.LOG_LEVEL_DEBUG)
-            self._log(f"{log_msg_prefix}   text_to_translate_check: '{text_to_translate_check[:50]}...' (Is True: {bool(text_to_translate_check)})", constants.LOG_LEVEL_DEBUG) # Check boolean value of text
+            self._log(
+                f"{log_msg_prefix} Translation eligibility checked; "
+                f"text_length={len(text_to_translate_check)}; eligible={bool(text_to_translate_check)}.",
+                constants.LOG_LEVEL_DEBUG,
+            )
             self._log(f"{log_msg_prefix}   not is_already_translated_in_db: {not is_already_translated_in_db}", constants.LOG_LEVEL_DEBUG)
             self._log(f"{log_msg_prefix}   is_user_or_bot_chat: {is_user_or_bot_chat}", constants.LOG_LEVEL_DEBUG)
 
@@ -1291,7 +1754,10 @@ class LocalTranslatorApp(QMainWindow):
         """
         gumid = message_data_main_app.get("gumid")
         if not gumid:
-            self._log(f"خطا: GUMID برای ارسال به صف ترجمه نیست: {message_data_main_app}", constants.LOG_LEVEL_ERROR)
+            self._log(
+                f"خطا: GUMID برای ارسال به صف ترجمه نیست؛ payload_keys={sorted(message_data_main_app.keys())[:20]}.",
+                constants.LOG_LEVEL_ERROR,
+            )
             return
 
         # بررسی اولیه برای پیام‌های خالی یا فقط شامل فضای خالی (منطق موجود قبلی)
@@ -1383,7 +1849,9 @@ class LocalTranslatorApp(QMainWindow):
                                             if len(original_text_for_user.splitlines()) <= constants.OUTGOING_MESSAGE_HIGH_PRIORITY_MAX_LINES
                                             else TranslationHandler.PATH_KEY_OUTGOING_LOW)
                 text_prefix_for_th = constants.TRANSLATOR_OUTGOING_PREFIX
-                target_lang_for_th = self.config_manager.get_target_lang_for_outgoing()
+                target_lang_for_th = self.config_manager.get_target_lang_for_outgoing(
+                    "zh" if self.translation_engine == "local" else "en"
+                )
 
             elif direction_key == "INCOMING_LIVE_ACTIVE_CHAT":
                  # منطق برای پیام‌های ورودی زنده در چت فعال
@@ -1413,7 +1881,11 @@ class LocalTranslatorApp(QMainWindow):
 
             # آماده‌سازی داده‌ها برای صف TranslationHandler (منطق موجود)
             # این payload ساختار یافته‌ای برای ورودی سرویس ترجمه Node.js است.
-            msg_txt_for_th_proc = f"{text_prefix_for_th}{original_text_for_user}"
+            msg_txt_for_th_proc = (
+                original_text_for_user
+                if self.translation_engine == "local"
+                else f"{text_prefix_for_th}{original_text_for_user}"
+            )
             data_for_th_q = {
                 'message_text_for_translator': msg_txt_for_th_proc, # متنی با پیشوند و ایموجی‌ها برای پردازش توسط مترجم
                 'raw_original_text_with_all_emojis': original_text_for_user, # متن اصلی خام برای استفاده‌های بعدی
@@ -1434,7 +1906,11 @@ class LocalTranslatorApp(QMainWindow):
             # اضافه کردن آیتم به صف TranslationHandler (منطق موجود)
             # این فراخوانی، پیام را به صف داخلی TranslationHandler اضافه می‌کند که مسئول ارتباط با سرویس Node.js است.
             self.translation_handler.add_item_to_queue(gumid, data_for_th_q, priority_path_key_for_th)
-            self._log(f"پیام {gumid} به صف TranslationHandler (مسیر: '{priority_path_key_for_th}') ارسال شد. متن پیشونددار: '{msg_txt_for_th_proc[:70]}...'", constants.LOG_LEVEL_QUEUE)
+            self._log(
+                f"پیام {gumid} به صف TranslationHandler ارسال شد؛ path={priority_path_key_for_th}; "
+                f"source_length={len(msg_txt_for_th_proc)}.",
+                constants.LOG_LEVEL_QUEUE,
+            )
 
 
 
@@ -1448,7 +1924,10 @@ class LocalTranslatorApp(QMainWindow):
         if not user_text or not user_text.strip():
             self._log("کاربر تلاش برای ارسال پیام خالی کرد، نادیده گرفته شد.", constants.LOG_LEVEL_INFO); self.input_area_widget.clear_input(); return
 
-        self._log(f"کاربر درخواست ارسال پیام: '{user_text}' به چت '{self.current_selected_chat_title}' (ID: {self.current_selected_chat_id}) را دارد.", constants.LOG_LEVEL_INFO)
+        self._log(
+            f"درخواست ارسال پیام ثبت شد؛ text_length={len(user_text)}؛ destination=[REDACTED].",
+            constants.LOG_LEVEL_INFO,
+        )
         local_gumid = f"pyqt_local_{uuid.uuid4().hex[:12]}" # شناسه یکتای محلی برای پیام ارسالی
         
         # ساخت دیکشنری داده‌های پیام برای ذخیره در DB و نمایش اولیه در UI
@@ -1502,9 +1981,15 @@ class LocalTranslatorApp(QMainWindow):
             self._log("Error: Completed translation data from TH is missing GUMID.", constants.LOG_LEVEL_ERROR)
             return
 
-        self._log(f"[HandleComplete GUMID:{gumid}] Processing result from TH with status '{status_from_handler}'. "
-                  f"Original user text (from Node): '{raw_original_text_from_user}'. "
-                  f"Response from Node: '{response_from_node}'", constants.LOG_LEVEL_DEBUG)
+        provider = completed_msg_data_from_th.get("translation_provider") or self.translation_engine
+        if provider not in {"gemini", "local"}:
+            provider = self.translation_engine
+        self._log(
+            f"[HandleComplete GUMID:{gumid}] Processing result; status={status_from_handler}; "
+            f"provider={provider}; original_length={len(str(raw_original_text_from_user or ''))}; "
+            f"response_length={len(str(response_from_node or ''))}.",
+            constants.LOG_LEVEL_DEBUG,
+        )
 
         original_payload_for_context = completed_msg_data_from_th.get('original_message_payload')
         if not original_payload_for_context: # Try reading from database if not in payload
@@ -1541,10 +2026,18 @@ class LocalTranslatorApp(QMainWindow):
             # For incoming messages, we display the Node.js response (translation or error/status from Node) in the UI
             if is_node_timeout_or_no_response:
                 ui_translation_display_text = f"[مترجم پاسخی نداد: {response_from_node}]"
-                self._log(f"[HandleComplete GUMID:{gumid}] Incoming message: Translator did not respond or response was invalid (Status from Node: {response_from_node}).", constants.LOG_LEVEL_WARN)
+                self._log(
+                    f"[HandleComplete GUMID:{gumid}] Incoming translation response invalid; "
+                    f"response_length={len(str(response_from_node or ''))}.",
+                    constants.LOG_LEVEL_WARN,
+                )
             elif is_node_specific_error:
                 ui_translation_display_text = f"[خطای مترجم: {response_from_node}]"
-                self._log(f"[HandleComplete GUMID:{gumid}] Incoming message: Specific error from translator (Node.js): {response_from_node}", constants.LOG_LEVEL_ERROR)
+                self._log(
+                    f"[HandleComplete GUMID:{gumid}] Incoming provider error; "
+                    f"response_length={len(str(response_from_node or ''))}.",
+                    constants.LOG_LEVEL_ERROR,
+                )
             elif status_from_handler == "success" and response_from_node:
                 # We assume response_from_node is the cleaned translation (without prefix)
                 ui_translation_display_text = response_from_node
@@ -1582,13 +2075,21 @@ class LocalTranslatorApp(QMainWindow):
 
             # Handle Node.js timeout or no response for outgoing messages
             elif is_node_timeout_or_no_response:
-                self._log(f"[HandleComplete GUMID:{gumid}] Outgoing message: Translator did not respond or response was invalid (Status from Node: {response_from_node}). Original message will NOT be sent to Telegram.", constants.LOG_LEVEL_WARN)
+                self._log(
+                    f"[HandleComplete GUMID:{gumid}] Outgoing translation response invalid; "
+                    f"response_length={len(str(response_from_node or ''))}; message not sent.",
+                    constants.LOG_LEVEL_WARN,
+                )
                 ui_translation_display_text = f"[ترجمه ناموفق: {response_from_node}]" # Inform user in UI
                 text_to_send_to_telegram_api = None # Original message is NOT sent
 
             # Handle specific Node.js errors for outgoing messages
             elif is_node_specific_error:
-                self._log(f"[HandleComplete GUMID:{gumid}] Outgoing message: Specific error from translator (Node.js): {response_from_node}. Original message will NOT be sent to Telegram.", constants.LOG_LEVEL_ERROR)
+                self._log(
+                    f"[HandleComplete GUMID:{gumid}] Outgoing provider error; "
+                    f"response_length={len(str(response_from_node or ''))}; message not sent.",
+                    constants.LOG_LEVEL_ERROR,
+                )
                 ui_translation_display_text = f"[ترجمه ناموفق: {response_from_node}]"
                 text_to_send_to_telegram_api = None
 
@@ -1601,35 +2102,56 @@ class LocalTranslatorApp(QMainWindow):
             # or where the translation was successful but the response from Node was empty/whitespace
             elif status_from_handler == "no_text_to_translate_after_emoji_processing_ws" or \
                  (status_from_handler == "success" and not (response_from_node or "").strip()):
-                # If the translator said there was no text to translate (e.g., it was only emojis or the original text
-                # became empty after processing) OR if the translation was successful but the result from Node is empty.
-                # In this case, we only send the leading and trailing emojis of the original user text.
-                leading_emojis, core_text_after_internal_strip, trailing_emojis = utils.process_text_for_translation_state2(raw_original_text_from_user)
-
-                # If the original text was only emojis (core_text_after_internal_strip is empty)
-                # or if there was no text for translation (response_from_node is empty)
-                # we only send the leading and trailing emojis.
-                text_to_send_to_telegram_api = f"{leading_emojis}{trailing_emojis}".strip()
-
-                if text_to_send_to_telegram_api: # If there was at least one emoji at the start or end
-                    ui_translation_display_text = "[فقط ایموجی - بدون ترجمه متنی]" if not core_text_after_internal_strip.strip() else "[متن میانی برای ترجمه یافت نشد، فقط ایموجی‌های اطراف ارسال شد]"
-                else: # If there were no leading or trailing emojis either (and core text was also empty)
-                    ui_translation_display_text = "[پیام خالی یا فقط شامل ایموجی‌های میانی بود - چیزی ارسال نشد]"
-                    text_to_send_to_telegram_api = None # Ensure nothing is sent
+                # Local returns the complete original payload; Gemini keeps its
+                # legacy boundary-emoji reconstruction.
+                if provider == "local":
+                    text_to_send_to_telegram_api = raw_original_text_from_user
+                    _, local_core_text, _ = utils.process_text_for_translation_state2(
+                        raw_original_text_from_user
+                    )
+                    ui_translation_display_text = (
+                        "[فقط ایموجی - بدون ترجمه متنی]"
+                        if not local_core_text.strip()
+                        else "[متن قابل ترجمه یافت نشد؛ متن اصلی ارسال شد]"
+                    )
+                else:
+                    leading_emojis, core_text_after_internal_strip, trailing_emojis = utils.process_text_for_translation_state2(raw_original_text_from_user)
+                    text_to_send_to_telegram_api = f"{leading_emojis}{trailing_emojis}".strip()
+                    if text_to_send_to_telegram_api:
+                        ui_translation_display_text = (
+                            "[فقط ایموجی - بدون ترجمه متنی]"
+                            if not core_text_after_internal_strip.strip()
+                            else "[متن میانی برای ترجمه یافت نشد، فقط ایموجی‌های اطراف ارسال شد]"
+                        )
+                    else:
+                        ui_translation_display_text = "[پیام خالی یا فقط شامل ایموجی‌های میانی بود - چیزی ارسال نشد]"
+                        text_to_send_to_telegram_api = None
 
             # Handle successful translation with a non-empty response from Node
             elif status_from_handler == "success" and response_from_node and response_from_node.strip():
                 pure_translation = response_from_node
-                self._log(f"[OutgoingDebug GUMID:{gumid}] pure_translation: '{pure_translation}'", constants.LOG_LEVEL_DEBUG)
+                self._log(
+                    f"[OutgoingDebug GUMID:{gumid}] Translation ready; length={len(pure_translation)}.",
+                    constants.LOG_LEVEL_DEBUG,
+                )
 
-                # Re-process the original text to get leading/trailing emojis to add back to the translation
-                leading_emojis, core_text_val, trailing_emojis = utils.process_text_for_translation_state2(raw_original_text_from_user)
-                self._log(f"[OutgoingDebug GUMID:{gumid}] leading_emojis: '{leading_emojis}', core_text_val: '{core_text_val}', trailing_emojis: '{trailing_emojis}'", constants.LOG_LEVEL_DEBUG)
-
-                text_to_send_to_telegram_api = f"{leading_emojis}{pure_translation}{trailing_emojis}".strip()
-                self._log(f"[OutgoingDebug GUMID:{gumid}] text_to_send_to_telegram_api (intermediate): '{text_to_send_to_telegram_api}'", constants.LOG_LEVEL_DEBUG)
-
-                # Display the pure translation in the UI (or you could display text_to_send_telegram_api)
+                if provider == "local":
+                    # Local worker already restored every protected emoji/token.
+                    text_to_send_to_telegram_api = pure_translation
+                else:
+                    # Preserve Gemini's existing boundary-emoji reconstruction.
+                    leading_emojis, core_text_val, trailing_emojis = utils.process_text_for_translation_state2(raw_original_text_from_user)
+                    self._log(
+                        f"[OutgoingDebug GUMID:{gumid}] Emoji boundaries restored; "
+                        f"leading={len(leading_emojis)}, core_length={len(core_text_val)}, trailing={len(trailing_emojis)}.",
+                        constants.LOG_LEVEL_DEBUG,
+                    )
+                    text_to_send_to_telegram_api = f"{leading_emojis}{pure_translation}{trailing_emojis}".strip()
+                self._log(
+                    f"[OutgoingDebug GUMID:{gumid}] Outgoing payload prepared; "
+                    f"length={len(text_to_send_to_telegram_api)}.",
+                    constants.LOG_LEVEL_DEBUG,
+                )
                 ui_translation_display_text = pure_translation
 
             # Handle other error statuses from Python TranslationHandler for outgoing messages
@@ -1642,7 +2164,11 @@ class LocalTranslatorApp(QMainWindow):
 
         else: # Other directions (unlikely but for completeness)
             ui_translation_display_text = response_from_node if response_from_node else "[پاسخ نامشخص]"
-            self._log(f"[HandleComplete GUMID:{gumid}] Unknown or unhandled message direction: '{direction}'. Node response: '{response_from_node}'", constants.LOG_LEVEL_WARN)
+            self._log(
+                f"[HandleComplete GUMID:{gumid}] Unknown message direction={direction}; "
+                f"response_length={len(str(response_from_node or ''))}.",
+                constants.LOG_LEVEL_WARN,
+            )
 
 
         # --- Database Storage ---
@@ -1652,13 +2178,18 @@ class LocalTranslatorApp(QMainWindow):
                 # original_message should be the original user text itself, coming from original_payload_for_context or raw_original_text_from_user
                 "original_message": original_payload_for_context.get("message_text", raw_original_text_from_user),
                 "translated_message": ui_translation_display_text if ui_translation_display_text is not None else "",
-                "translation_timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
+                "translation_timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "translation_provider": provider,
             }
             # Ensure all necessary fields for upsert come from original_payload_for_context
             full_message_data_for_db = original_payload_for_context.copy()
             full_message_data_for_db.update(db_update_data)
             self.db_manager.upsert_message_data(full_message_data_for_db)
-            self._log(f"[HandleComplete GUMID:{gumid}] Message data (including UI translation/status) saved/updated in database. UI Text: '{ui_translation_display_text}'", constants.LOG_LEVEL_DB_ACTION)
+            self._log(
+                f"[HandleComplete GUMID:{gumid}] Message and provider metadata saved; "
+                f"UI_text_length={len(str(ui_translation_display_text or ''))}.",
+                constants.LOG_LEVEL_DB_ACTION,
+            )
 
         # --- Update UI ---
         if chat_id_msg == self.current_selected_chat_id and hasattr(self, 'message_area_widget') and hasattr(self.message_area_widget, 'update_message_translation_in_ui'):
@@ -1668,11 +2199,19 @@ class LocalTranslatorApp(QMainWindow):
         # --- Send message to Telegram (only for outgoing messages and if there's text to send) ---
         if direction == "outgoing_from_pyqt":
             if text_to_send_to_telegram_api and text_to_send_to_telegram_api.strip():
-                self._log(f"[HandleComplete GUMID:{gumid}] Sending to Telegram API: '{text_to_send_to_telegram_api[:70]}...'", constants.LOG_LEVEL_TELEGRAM_ACTION)
+                self._log(
+                f"[HandleComplete GUMID:{gumid}] Sending translated message to Telegram; "
+                f"payload_length={len(text_to_send_to_telegram_api)}.",
+                constants.LOG_LEVEL_TELEGRAM_ACTION,
+            )
                 # Assuming _send_message_via_telethon is an async method
                 asyncio.create_task(self._send_message_via_telethon(chat_id_msg, text_to_send_to_telegram_api, gumid))
             else:
-                self._log(f"[HandleComplete GUMID:{gumid}] No text to send to Telegram API for outgoing message (Status from TH: {status_from_handler}, Status from Node: {response_from_node}).", constants.LOG_LEVEL_INFO)
+                self._log(
+                f"[HandleComplete GUMID:{gumid}] No Telegram payload; "
+                f"handler_status={status_from_handler}; response_length={len(str(response_from_node or ''))}.",
+                constants.LOG_LEVEL_INFO,
+            )
                 # If the original user message was not empty but in the end there is nothing to send
                 # (e.g., it only had middle emojis) and translation failed due to timeout or error,
                 # show an error status in the UI for the sent message item.
@@ -1703,7 +2242,10 @@ class LocalTranslatorApp(QMainWindow):
     def _handle_translation_failed(self, gumid: str, error_message: str):
         # ... (کد این متد که قبلاً بررسی و ارائه شده بود، با همان منطق مدیریت خطا برای پیام‌های ورودی و خروجی) ...
         # ...
-        self._log(f"[HandleFail GUMID:{gumid}] ترجمه ناموفق. خطا: {error_message}", constants.LOG_LEVEL_ERROR)
+        self._log(
+            f"[HandleFail GUMID:{gumid}] ترجمه ناموفق؛ error_length={len(str(error_message or ''))}.",
+            constants.LOG_LEVEL_ERROR,
+        )
         ui_error_text = f"[خطا در ترجمه: {error_message[:100]}]"
         
         message_data_from_db = self.db_manager.get_message_data_by_gumid(gumid) if self.db_manager else None
@@ -1716,6 +2258,10 @@ class LocalTranslatorApp(QMainWindow):
 
         direction = message_data_from_db.get("direction", "unknown")
         chat_id_msg = str(message_data_from_db.get("chat_id"))
+        provider = getattr(self.translation_handler, "engine", self.translation_engine)
+        if provider not in {"gemini", "local"}:
+            provider = self.translation_engine
+        message_data_from_db["translation_provider"] = provider
 
         if direction == "outgoing_from_pyqt":
             self._log(f"[HandleFail GUMID:{gumid}] ترجمه پیام خروجی با خطا مواجه شد. پیام به تلگرام ارسال نخواهد شد.", constants.LOG_LEVEL_WARN)
@@ -1909,8 +2455,12 @@ class LocalTranslatorApp(QMainWindow):
     # متد _open_settings_dialog (بدون تغییر، از SettingsDialog به‌روز شده استفاده می‌کند)
     def _open_settings_dialog(self):
         self._log("باز کردن دیالوگ تنظیمات...", constants.LOG_LEVEL_INFO)
-        # SettingsDialog حالا باید تنظیمات جدید را مدیریت کند
-        dialog = SettingsDialog(config_manager=self.config_manager, parent=self)
+        dialog = SettingsDialog(
+            config_manager=self.config_manager,
+            parent=self,
+            proxy_controller=self.telegram_proxy_manager,
+            translation_engine=self.translation_engine,
+        )
         # قطع اتصال سیگنال قبلی (اگر وجود داشته باشد) برای جلوگیری از چندبار اتصال
         try:
             dialog.settings_saved_signal.disconnect(self._handle_settings_saved)
@@ -1924,57 +2474,110 @@ class LocalTranslatorApp(QMainWindow):
     def _handle_settings_saved(self):
         self._log("تنظیمات ذخیره شد. بررسی نیاز به اعمال تغییرات...", constants.LOG_LEVEL_CONFIG)
         
-        # بررسی تغییرات در تنظیمات تلگرام و راه‌اندازی مجدد TelegramManager در صورت نیاز
-        # (این بخش از کد شما بدون تغییر باقی می‌ماند)
-        prev_tg_manager = self.telegram_manager
-        is_prev_tg_connected = False
-        if prev_tg_manager and prev_tg_manager.is_connected():
-            is_prev_tg_connected = True
-            self._log("تنظیمات تلگرام تغییر کرده و کلاینت متصل است. ابتدا قطع اتصال...", constants.LOG_LEVEL_INFO)
-            asyncio.create_task(prev_tg_manager.disconnect()) 
-            self.telegram_user_info_signal.emit(False, "")
-            self.telegram_connection_status_signal.emit("تنظیمات تلگرام تغییر کرد، در حال قطع اتصال...")
+        # تنظیمات جدید ممکن است حالت پروکسی را تغییر داده باشند.
+        if self.telegram_proxy_manager:
+            self.telegram_proxy_manager.stop_health_monitor()
+        previous_manager = self.telegram_manager
+        was_connected = bool(previous_manager and previous_manager.is_connected())
+        self.telegram_manager = None
+        self._telegram_reconfiguration_pending = True
+        self.telegram_user_info_signal.emit(False, "")
+        self.telegram_connection_status_signal.emit("در حال اعمال تنظیمات جدید تلگرام...")
+        asyncio.create_task(
+            self._finish_telegram_settings_reconfiguration(
+                previous_manager,
+                was_connected,
+            )
+        )
 
-        self._log("مقداردهی مجدد TelegramManager با تنظیمات جدید...", constants.LOG_LEVEL_INFO)
-        self.telegram_manager = None 
-        self._initialize_telegram_manager() 
+        if self.translation_engine == "gemini":
+            if self.translation_handler and hasattr(self.translation_handler, "stop_all_translations"):
+                self._log(
+                    "تنظیمات ذخیره شد؛ راه‌اندازی مجدد موتور Gemini...",
+                    constants.LOG_LEVEL_INFO,
+                )
+                try:
+                    self.translation_handler.stop_all_translations()
+                    QTimer.singleShot(
+                        1000,
+                        self.translation_handler.start_service_and_connect,
+                    )
+                    self.status_bar.showMessage(
+                        "موتور Gemini برای اعمال تنظیمات مجدداً راه‌اندازی می‌شود...",
+                        5000,
+                    )
+                except Exception as error:
+                    self._log(
+                        f"خطا در راه‌اندازی مجدد Gemini: {error}",
+                        constants.LOG_LEVEL_ERROR,
+                    )
+                    QMessageBox.warning(
+                        self,
+                        "خطای سرویس ترجمه",
+                        f"خطایی در راه‌اندازی مجدد Gemini رخ داد: {error}",
+                    )
+        else:
+            # No local-model settings are editable in this dialog. Telegram and
+            # Gemini-only settings must not trigger an unnecessary model reload.
+            self._log(
+                "تنظیمات ذخیره شد؛ موتور محلی بدون تغییر فعال باقی می‌ماند.",
+                constants.LOG_LEVEL_INFO,
+            )
+
+    async def _finish_telegram_settings_reconfiguration(
+        self,
+        previous_manager,
+        was_connected: bool,
+    ):
+        try:
+            if previous_manager is not None:
+                await self._disconnect_telegram_manager_safely(previous_manager)
+        except Exception as error:
+            self.telegram_manager = previous_manager
+            self._telegram_reconfiguration_pending = False
+            self.telegram_connection_status_signal.emit(
+                "نشست قبلی تلگرام بسته نشد؛ تنظیمات جدید اعمال نشد تا session آسیب نبیند."
+            )
+            self._log(
+                f"قطع نشست قبلی هنگام اعمال تنظیمات ناموفق بود: {type(error).__name__}",
+                constants.LOG_LEVEL_ERROR,
+            )
+            if self._close_pending:
+                QTimer.singleShot(0, self.close)
+                return
+            QMessageBox.critical(
+                self,
+                "خطا در اعمال تنظیمات تلگرام",
+                "نشست قبلی به‌طور امن بسته نشد؛ برنامه را نبندید و دوباره تلاش کنید.",
+            )
+            return
+
+        self.telegram_manager = None
+        self._initialize_telegram_manager()
+        self._telegram_reconfiguration_pending = False
+        if self._close_pending:
+            QTimer.singleShot(0, self.close)
+            return
 
         if self.telegram_manager:
             self._log("TelegramManager با تنظیمات جدید مقداردهی اولیه شد.", constants.LOG_LEVEL_INFO)
-            self.telegram_user_info_signal.emit(False, "") 
-            if is_prev_tg_connected: 
-                 self.telegram_connection_status_signal.emit("تنظیمات تلگرام به‌روز شد. لطفاً مجدد متصل شوید.")
-                 QMessageBox.information(self, "تنظیمات تلگرام به‌روز شد", "تنظیمات اتصال تلگرام تغییر کرده است. لطفاً برای اعمال کامل، مجدداً به تلگرام متصل شوید.")
-            else: 
-                self.telegram_connection_status_signal.emit("آماده اتصال (با تنظیمات جدید تلگرام)")
-        elif prev_tg_manager and not self.telegram_manager: 
-            self._log("TelegramManager پس از به‌روزرسانی تنظیمات، مقداردهی نشد (احتمالا تنظیمات تلگرام ناقص).", constants.LOG_LEVEL_WARN)
-            self.telegram_user_info_signal.emit(False, "")
-            self.telegram_connection_status_signal.emit("تنظیمات تلگرام ناقص یا نامعتبر")
-            QMessageBox.warning(self, "تنظیمات تلگرام ناقص", "تنظیمات جدید تلگرام ناقص یا نامعتبر است. اتصال به تلگرام ممکن نیست.")
-
-        # *********************************************************************************
-        # **تغییر مهم: راه‌اندازی مجدد سرویس ترجمه Node.js اگر تنظیمات مرتبط با آن تغییر کرده باشد**
-        # *********************************************************************************
-        # در اینجا باید بررسی شود که آیا تنظیماتی مانند URI وب‌سوکت، مسیر اسکریپت Node،
-        # مسیر Chrome، یا userDataDir تغییر کرده‌اند یا خیر.
-        # اگر تغییر کرده‌اند، باید ابتدا سرویس Node.js فعلی (اگر در حال اجراست) متوقف شود
-        # و سپس TranslationHandler با تنظیمات جدید، سرویس را مجدداً راه‌اندازی و به آن متصل شود.
-        # این منطق می‌تواند پیچیده باشد. برای سادگی، می‌توانیم همیشه پس از ذخیره تنظیمات،
-        # سرویس ترجمه را ریستارت کنیم.
-        if self.translation_handler and hasattr(self.translation_handler, 'stop_all_translations') and hasattr(self.translation_handler, 'start_service_and_connect'):
-            self._log("تنظیمات کلی ذخیره شد. راه‌اندازی مجدد سرویس ترجمه Node.js برای اعمال تغییرات احتمالی...", constants.LOG_LEVEL_INFO)
-            try:
-                self.translation_handler.stop_all_translations() # ابتدا سرویس فعلی را متوقف کن
-                # یک تاخیر کوچک برای اطمینان از بسته شدن پورت و فرآیند Node.js
-                # این می‌تواند با یک callback یا انتظار بهتر مدیریت شود.
-                QTimer.singleShot(1000, self.translation_handler.start_service_and_connect) # سپس سرویس جدید را با تنظیمات به‌روز شده شروع کن
-                self.status_bar.showMessage("سرویس ترجمه برای اعمال تنظیمات جدید، مجدداً راه‌اندازی می‌شود...", 5000)
-            except Exception as e_restart_th:
-                self._log(f"خطا در راه‌اندازی مجدد سرویس ترجمه پس از ذخیره تنظیمات: {e_restart_th}", constants.LOG_LEVEL_ERROR)
-                QMessageBox.warning(self, "خطای سرویس ترجمه", f"خطایی در راه‌اندازی مجدد سرویس ترجمه رخ داد: {e_restart_th}")
-        # *********************************************************************************
-
+            self.telegram_connection_status_signal.emit(
+                "تنظیمات تلگرام اعمال شد؛ برای اتصال مجدد اقدام کنید."
+                if was_connected
+                else "آماده اتصال با تنظیمات جدید."
+            )
+        elif self.config_manager.get_telegram_proxy_mode() == "automatic":
+            self.telegram_connection_status_signal.emit(
+                "حالت پروکسی خودکار آماده است؛ برای واکشی/آزمایش پروکسی دکمه اتصال را بزنید."
+            )
+        else:
+            self.telegram_connection_status_signal.emit("تنظیمات تلگرام ناقص یا نامعتبر است.")
+            if previous_manager is not None:
+                QMessageBox.warning(
+                    self,
+                    "تنظیمات تلگرام ناقص",
+                    "تنظیمات جدید تلگرام ناقص یا نامعتبر است.",
+                )
 
     # متدهای _phone_code_callback و _password_callback (بدون تغییر)
     async def _phone_code_callback(self):
@@ -2040,42 +2643,91 @@ class LocalTranslatorApp(QMainWindow):
     # *********************************************************************************
     def closeEvent(self, event):
         self._log("درخواست بسته شدن برنامه توسط کاربر...", constants.LOG_LEVEL_APP_LIFECYCLE)
-        reply = QMessageBox.question(self, "خروج از برنامه", "آیا مطمئن هستید که می‌خواهید از برنامه خارج شوید؟",
-                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                                     QMessageBox.StandardButton.No) # پیش‌فرض روی "No"
-
-        if reply == QMessageBox.StandardButton.No:
-            self._log("کاربر از خروج منصرف شد.", constants.LOG_LEVEL_DEBUG_UI)
-            event.ignore()
-            return
+        if not self._close_confirmed:
+            reply = QMessageBox.question(
+                self,
+                "خروج از برنامه",
+                "آیا مطمئن هستید که می‌خواهید از برنامه خارج شوید؟",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply == QMessageBox.StandardButton.No:
+                self._log("کاربر از خروج منصرف شد.", constants.LOG_LEVEL_DEBUG_UI)
+                event.ignore()
+                return
+            self._close_confirmed = True
 
         self._log("شروع فرآیند پاکسازی و بستن سرویس‌ها قبل از خروج کامل...", constants.LOG_LEVEL_APP_LIFECYCLE)
 
-        # 1. توقف سرویس ترجمه Node.js و بستن اتصال WebSocket
+        # 1. Stop translation and wait until the native local worker is actually gone.
         if self.translation_handler and hasattr(self.translation_handler, 'stop_all_translations'):
             try:
-                self._log("ارسال دستور توقف به TranslationHandler (برای بستن سرویس Node.js و WebSocket)...", constants.LOG_LEVEL_INFO)
-                self.translation_handler.stop_all_translations() # این متد باید فرآیند Node.js را هم ببندد
-                self._log("دستور توقف TranslationHandler با موفقیت ارسال/اجرا شد.", constants.LOG_LEVEL_INFO)
+                self._log("ارسال دستور توقف به TranslationHandler...", constants.LOG_LEVEL_INFO)
+                stopped = self.translation_handler.stop_all_translations()
+                if stopped is False:
+                    self._close_pending = True
+                    self.setEnabled(False)
+                    self.statusBar().showMessage(
+                        "مدل محلی هنوز در حال پایان عملیات native است؛ برنامه پس از توقف امن بسته می‌شود."
+                    )
+                    event.ignore()
+                    return
+                self._log("TranslationHandler با موفقیت متوقف شد.", constants.LOG_LEVEL_INFO)
             except Exception as e_th_stop:
                 self._log(f"خطا در هنگام فراخوانی stop_all_translations در TranslationHandler: {e_th_stop}", constants.LOG_LEVEL_ERROR)
+                if self.translation_engine == "local":
+                    self._close_pending = True
+                    self.setEnabled(False)
+                    QMessageBox.critical(
+                        self,
+                        "توقف امن موتور محلی ناموفق بود",
+                        "برای جلوگیری از تخریب Thread فعال، برنامه فعلاً بسته نمی‌شود.\n"
+                        f"جزئیات: {e_th_stop}",
+                    )
+                    event.ignore()
+                    return
 
-        # 2. قطع اتصال تلگرام (اگر متصل است)
-        if self.telegram_manager and self.telegram_manager.is_connected():
-            self._log("قطع اتصال از تلگرام هنگام خروج...", constants.LOG_LEVEL_INFO)
-            try:
-                # تلاش برای اجرای عملیات آسنکرون در حلقه رویدادی که هنوز ممکن است فعال باشد
-                loop = asyncio.get_event_loop()
-                if loop.is_running():
-                    # اجرای تسک قطع اتصال و عدم انتظار برای آن (چون برنامه در حال بسته شدن است)
-                    asyncio.ensure_future(self.telegram_manager.disconnect(), loop=loop)
-                    self._log("دستور قطع اتصال تلگرام به صورت آسنکرون ارسال شد.", constants.LOG_LEVEL_DEBUG)
-                    # یک انتظار بسیار کوتاه برای دادن شانس به تسک برای شروع (اختیاری)
-                    # loop.run_until_complete(asyncio.sleep(0.1)) # این ممکن است در closeEvent مشکل‌ساز باشد
-                else:
-                    self._log("حلقه asyncio فعال نیست، قطع اتصال تلگرام ممکن است به طور کامل انجام نشود.", constants.LOG_LEVEL_WARN)
-            except Exception as e_tg_disc_exit:
-                self._log(f"خطا در هنگام ارسال دستور قطع اتصال از تلگرام در زمان خروج: {e_tg_disc_exit}", constants.LOG_LEVEL_ERROR)
+        # 2. توقف امن عملیات مدیر پروکسی و Workerهای آزمایش
+        if self.telegram_proxy_manager and not self.telegram_proxy_manager.shutdown():
+            self._close_pending = True
+            self.setEnabled(False)
+            self.statusBar().showMessage(
+                "عملیات پروکسی در حال خاتمه امن است؛ برنامه پس از پایان آن بسته می‌شود."
+            )
+            event.ignore()
+            return
+
+        # Settings reconfiguration owns the previous session until it finishes.
+        if self._telegram_reconfiguration_pending:
+            self._close_pending = True
+            self.setEnabled(False)
+            self.statusBar().showMessage(
+                "در حال اعمال تنظیمات تلگرام؛ برنامه پس از پایان امن آن بسته می‌شود."
+            )
+            event.ignore()
+            return
+
+        # 3. اتصال/session تلگرام باید پیش از بسته‌شدن DB واقعاً بسته شود.
+        if self._telegram_connect_in_progress or self._telegram_disconnect_in_progress:
+            self._close_pending = True
+            self.setEnabled(False)
+            self.statusBar().showMessage(
+                "عملیات تلگرام در حال پایان است؛ برنامه پس از اتمام امن آن بسته می‌شود."
+            )
+            event.ignore()
+            return
+
+        if (
+            self.telegram_manager
+            and getattr(self.telegram_manager, "client", None) is not None
+            and not self._telegram_disconnect_complete
+        ):
+            self._close_pending = True
+            self.setEnabled(False)
+            self.statusBar().showMessage("در حال بستن امن نشست تلگرام...")
+            event.ignore()
+            asyncio.create_task(self._disconnect_telegram_before_close())
+            return
 
         # 3. بستن اتصال دیتابیس
         if self.db_manager:
@@ -2089,6 +2741,39 @@ class LocalTranslatorApp(QMainWindow):
         self._log("پاکسازی منابع کامل شد. برنامه اکنون بسته می‌شود.", constants.LOG_LEVEL_APP_LIFECYCLE)
         event.accept() # پذیرش رویداد بسته شدن و خروج از برنامه
     # *********************************************************************************
+
+    async def _disconnect_telegram_before_close(self):
+        manager = self.telegram_manager
+        try:
+            if manager is not None:
+                self._telegram_disconnect_in_progress = True
+                await manager.disconnect()
+            self._telegram_disconnect_complete = True
+        except Exception as error:
+            self._log(
+                f"بستن نشست تلگرام هنگام خروج ناموفق بود: {type(error).__name__}: {error}",
+                constants.LOG_LEVEL_ERROR,
+            )
+            self._close_pending = False
+            self.setEnabled(True)
+            QMessageBox.critical(
+                self,
+                "بستن نشست تلگرام ناموفق بود",
+                "نشست تلگرام به‌طور امن بسته نشد؛ برنامه باز می‌ماند تا دوباره تلاش کنید.\n"
+                f"جزئیات: {error}",
+            )
+            return
+        finally:
+            self._telegram_disconnect_in_progress = False
+
+        self._close_pending = False
+        QTimer.singleShot(0, self.close)
+
+    @pyqtSlot()
+    def _resume_close_after_proxy_shutdown(self):
+        if self._close_pending:
+            self._close_pending = False
+            QTimer.singleShot(0, self.close)
 
     # متد _register_telegram_event_handlers (بدون تغییر)
     def _register_telegram_event_handlers(self):
@@ -2200,14 +2885,14 @@ class LocalTranslatorApp(QMainWindow):
                 media_save_path = os.path.join(self.media_cache_dir, f"{local_fn_base}{file_ext}")
                 
                 downloaded_media_path = await self.telegram_manager.download_media_obj(telethon_msg_obj.media, media_save_path, thumb_flag=False)
-                if downloaded_media_path: self._log(f"مدیا GUMID {msg_payload_to_update['gumid']} در {downloaded_media_path} دانلود شد.", constants.LOG_LEVEL_INFO)
+                if downloaded_media_path: self._log(f"مدیا GUMID {msg_payload_to_update['gumid']} با موفقیت دانلود شد؛ مسیر مخفی است.", constants.LOG_LEVEL_INFO)
                 
                 # دانلود Thumbnail
                 # ... (منطق دانلود thumbnail مانند قبل) ...
                 if media_type_detected in [constants.MEDIA_TYPE_PHOTO, constants.MEDIA_TYPE_VIDEO]: # مثال
                     thumb_save_path = os.path.join(self.media_cache_dir, f"{local_fn_base}_thumb.jpg")
                     downloaded_thumb_path = await self.telegram_manager.download_media_obj(telethon_msg_obj.media, thumb_save_path, thumb_flag=True)
-                    if downloaded_thumb_path: self._log(f"تامبنیل GUMID {msg_payload_to_update['gumid']} در {downloaded_thumb_path} دانلود شد.", constants.LOG_LEVEL_INFO)
+                    if downloaded_thumb_path: self._log(f"تامبنیل GUMID {msg_payload_to_update['gumid']} با موفقیت دانلود شد؛ مسیر مخفی است.", constants.LOG_LEVEL_INFO)
 
         except Exception as e_media_dl:
             self._log(f"خطا در دانلود/پردازش مدیا GUMID {msg_payload_to_update['gumid']}: {e_media_dl}", constants.LOG_LEVEL_ERROR)
@@ -2225,7 +2910,10 @@ class LocalTranslatorApp(QMainWindow):
             self._handle_send_failed_due_to_internal_error(local_gumid, "تلگرام متصل نیست"); return
         try:
             target_entity = await self.telegram_manager.client.get_entity(int(chat_id_str))
-            self._log(f"ارسال پیام تلگرام '{text_to_send[:70]}' به چت {chat_id_str} (GUMID محلی: {local_gumid})", constants.LOG_LEVEL_TELEGRAM_ACTION)
+            self._log(
+            f"ارسال پیام تلگرام آغاز شد؛ text_length={len(text_to_send)}؛ destination=[REDACTED]؛ GUMID={local_gumid}.",
+            constants.LOG_LEVEL_TELEGRAM_ACTION,
+        )
             sent_message = await self.telegram_manager.send_message(target_entity, text_to_send)
             if sent_message:
                 sent_msg_id, new_ts_iso = sent_message.id, sent_message.date.isoformat()
@@ -2290,15 +2978,35 @@ def main():
     exit_code = 0
     try:
         with qtinter.using_asyncio_from_qt(): # بسیار مهم برای اجرای asyncio در کنار Qt
-            translator_app_ui = LocalTranslatorApp()
+            config_manager = ConfigManager(constants.APP_COMPANY, constants.APP_NAME)
+            last_engine = config_manager.get_setting(
+                "Translation",
+                "last_used_engine",
+                "gemini",
+                str,
+            )
+            engine_dialog = TranslationEngineDialog(last_used_engine=last_engine)
+            if engine_dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+
+            selected_engine = engine_dialog.selected_engine
+            config_manager.set_setting("Translation", "last_used_engine", selected_engine)
+            config_manager.save_all_settings()
+
+            translator_app_ui = LocalTranslatorApp(
+                config_manager=config_manager,
+                translation_engine=selected_engine,
+            )
             translator_app_ui.show()
             exit_code = app.exec()
     except Exception as e_main:
         timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        error_message_short = f"خطای اصلی و بحرانی در اجرای برنامه: {type(e_main).__name__}: {e_main}"
+        error_message_short = sanitize_log_message(
+            f"خطای اصلی و بحرانی در اجرای برنامه: {type(e_main).__name__}: {e_main}"
+        )
         print(f"[{timestamp}] [{constants.LOG_LEVEL_CRITICAL_ERROR_MAIN}] {error_message_short}")
         import traceback
-        detailed_error_message = traceback.format_exc()
+        detailed_error_message = sanitize_log_message(traceback.format_exc())
         print(detailed_error_message)
         log_path_fallback = os.path.join(os.getcwd(), f"{constants.APP_NAME}_critical_error.log")
         try:
@@ -2306,7 +3014,7 @@ def main():
                 f_err_log.write(f"\n--- MAIN EXECUTION ERROR ({timestamp}) ---\n{error_message_short}\n{detailed_error_message}\n--- END ERROR ---\n")
             QMessageBox.critical(None, "خطای بحرانی در برنامه", f"یک خطای پیش‌بینی نشده و جدی در اجرای برنامه رخ داد.\nجزئیات:\n{str(e_main)[:500]}...\n\nاطلاعات کامل خطا در فایل زیر ذخیره شد:\n{log_path_fallback}")
         except Exception as e_log_fallback:
-            print(f"خطا در ذخیره لاگ بحرانی در فایل: {e_log_fallback}")
+            print(sanitize_log_message(f"خطا در ذخیره لاگ بحرانی در فایل: {type(e_log_fallback).__name__}"))
             QMessageBox.critical(None, "خطای بحرانی در برنامه", f"یک خطای پیش‌بینی نشده و جدی در اجرای برنامه رخ داد.\nجزئیات:\n{str(e_main)[:500]}...\n\nهمچنین امکان ذخیره جزئیات کامل خطا در فایل لاگ وجود نداشت.")
         exit_code = 1
     finally:
@@ -2316,9 +3024,9 @@ def main():
             try:
                 translator_app_ui._log(final_log_message, constants.LOG_LEVEL_APP_LIFECYCLE)
             except Exception: # اگر _log در این مرحله کار نکند (مثلاً config_manager از بین رفته باشد)
-                print(f"لاگ نهایی (چاپ مستقیم): {final_log_message}")
+                print(sanitize_log_message(f"لاگ نهایی (چاپ مستقیم): {final_log_message}"))
         else:
-            print(f"لاگ نهایی (چاپ مستقیم): {final_log_message}")
+            print(sanitize_log_message(f"لاگ نهایی (چاپ مستقیم): {final_log_message}"))
         
         # اطمینان از خروج کامل برنامه (مخصوصاً اگر نخ‌هایی هنوز در حال اجرا باشند)
         # این معمولاً لازم نیست اگر همه چیز به درستی مدیریت شده باشد، اما برای اطمینان.

@@ -3,6 +3,7 @@
 import os
 import sys
 import datetime
+import json
 from PyQt6.QtCore import QSettings, QStandardPaths
 
 from . import constants # این باید به نسخه به‌روز شده constants.py اشاره کند
@@ -254,8 +255,9 @@ class ConfigManager:
         return self.get_setting("TranslatorURLs", "OutgoingLowPriority", constants.DEFAULT_TRANS_URL_OUTGOING_LOW, str)
 
     # --- Getters/Setters برای تنظیمات ترجمه عمومی ---
-    def get_target_lang_for_outgoing(self) -> str:
-        return self.get_setting("Translation", "target_lang_outgoing", "en", str) # مثال پیش‌فرض "en"
+    def get_target_lang_for_outgoing(self, default_language: str = "en") -> str:
+        """Return the configured outgoing target, with an engine-aware default."""
+        return self.get_setting("Translation", "target_lang_outgoing", default_language, str)
 
     def set_target_lang_for_outgoing(self, value: str):
         self.set_setting("Translation", "target_lang_outgoing", value)
@@ -265,6 +267,118 @@ class ConfigManager:
 
     def set_translate_outgoing_enabled(self, enabled: bool):
         self.set_setting("Translation", constants.SETTING_TRANSLATE_OUTGOING_ENABLED, enabled)
+
+    # --- تنظیمات مدیر پروکسی خودکار تلگرام ---
+    def get_telegram_proxy_mode(self) -> str:
+        mode = self.get_setting("TelegramProxy", "mode", "manual", str).strip().lower()
+        return mode if mode in {"manual", "automatic"} else "manual"
+
+    def set_telegram_proxy_mode(self, mode: str):
+        mode = str(mode).strip().lower()
+        if mode not in {"manual", "automatic"}:
+            raise ValueError("Telegram proxy mode must be manual or automatic.")
+        self.set_setting("TelegramProxy", "mode", mode)
+
+    def _get_proxy_json_setting(self, key: str, fallback):
+        raw = self.get_setting("TelegramProxy", key, "", str)
+        if not raw:
+            return fallback
+        try:
+            return json.loads(raw)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            self._log_message(
+                f"Invalid TelegramProxy/{key} JSON; using a safe default.",
+                constants.LOG_LEVEL_WARN,
+            )
+            return fallback
+
+    def get_telegram_proxy_sources(self) -> list[dict]:
+        value = self._get_proxy_json_setting(
+            "sources_json",
+            constants.DEFAULT_TELEGRAM_PROXY_SOURCES,
+        )
+        return value if isinstance(value, list) else list(constants.DEFAULT_TELEGRAM_PROXY_SOURCES)
+
+    def set_telegram_proxy_sources(self, sources: list[dict]):
+        self.set_setting(
+            "TelegramProxy",
+            "sources_json",
+            json.dumps(sources, ensure_ascii=False, separators=(",", ":")),
+        )
+
+    def get_telegram_proxy_pool(self) -> list[dict]:
+        value = self._get_proxy_json_setting("pool_json", [])
+        return value if isinstance(value, list) else []
+
+    def set_telegram_proxy_pool(self, proxies: list[dict]):
+        self.set_setting(
+            "TelegramProxy",
+            "pool_json",
+            json.dumps(proxies, ensure_ascii=False, separators=(",", ":")),
+        )
+
+    def get_telegram_proxy_active(self) -> dict | None:
+        value = self._get_proxy_json_setting("active_proxy_json", None)
+        return value if isinstance(value, dict) else None
+
+    def set_telegram_proxy_active(self, endpoint: dict | None):
+        serialized = (
+            json.dumps(endpoint, ensure_ascii=False, separators=(",", ":"))
+            if endpoint else ""
+        )
+        self.set_setting("TelegramProxy", "active_proxy_json", serialized)
+
+    def get_telegram_proxy_failures(self) -> int:
+        return max(0, self.get_setting("TelegramProxy", "consecutive_failures", 0, int))
+
+    def set_telegram_proxy_failures(self, failures: int):
+        self.set_setting("TelegramProxy", "consecutive_failures", max(0, int(failures)))
+
+    def get_telegram_proxy_last_fetch(self) -> str:
+        return self.get_setting("TelegramProxy", "last_fetch_at", "", str)
+
+    def set_telegram_proxy_last_fetch(self, timestamp: str):
+        self.set_setting("TelegramProxy", "last_fetch_at", str(timestamp or ""))
+
+    def get_telegram_proxy_last_health_check(self) -> str:
+        return self.get_setting("TelegramProxy", "last_health_check_at", "", str)
+
+    def set_telegram_proxy_last_health_check(self, timestamp: str):
+        self.set_setting("TelegramProxy", "last_health_check_at", str(timestamp or ""))
+
+    def get_telegram_proxy_source_stats(self) -> list[dict]:
+        value = self._get_proxy_json_setting("source_stats_json", [])
+        return value if isinstance(value, list) else []
+
+    def set_telegram_proxy_source_stats(self, stats: list[dict]):
+        self.set_setting(
+            "TelegramProxy",
+            "source_stats_json",
+            json.dumps(stats, ensure_ascii=False, separators=(",", ":")),
+        )
+
+    # --- تنظیمات موتور ترجمه محلی ---
+    def get_local_model_path(self) -> str:
+        """Optional user-supplied GGUF path; empty means auto-download the default model."""
+        return self.get_setting("LocalTranslation", "model_path", "", str)
+
+    def set_local_model_path(self, value: str):
+        self.set_setting("LocalTranslation", "model_path", value)
+
+    def get_local_model_threads(self) -> int:
+        """Zero selects a conservative thread count automatically."""
+        return self.get_setting(
+            "LocalTranslation",
+            "threads",
+            constants.LOCAL_MODEL_DEFAULT_THREADS,
+            int,
+        )
+
+    def set_local_model_threads(self, value: int):
+        self.set_setting("LocalTranslation", "threads", value)
+
+    def get_local_model_dir(self) -> str:
+        return os.path.join(self.get_data_dir(), "models")
 
     # --- جدید: Getter و Setter برای chrome_profile_directory ---
     def get_chrome_profile_directory(self) -> str:

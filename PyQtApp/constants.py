@@ -6,7 +6,7 @@ import os # برای تشخیص سیستم‌عامل جهت مسیرهای پی
 # --- ثابت‌های پیش‌فرض و تنظیمات برنامه ---
 APP_NAME = "TelegramLocalTranslator_PyQt"
 APP_COMPANY = "MirzaMemarSolutions_PyQt" # برای QSettings
-APP_VERSION = "0.6.0" # افزایش نسخه به دلیل تغییرات معماری
+APP_VERSION = "0.7.2" # افزایش نسخه به دلیل تغییرات معماری
 
 DEFAULT_DATA_DIR_NAME = "TelegramTranslator_SharedData_PyQt"
 LOG_FILE_NAME = "pyqt_app_log_v2.txt" # نام فایل لاگ بدون تغییر
@@ -32,6 +32,45 @@ DEFAULT_CHROME_USER_DATA_DIR_NAME = "puppeteer-gemini-profile" # نام پوشه
                                                             # مسیر کامل آن توسط ConfigManager ساخته می‌شود
 
 DEFAULT_MAX_CONCURRENT_WS_REQUESTS_TO_NODE = 1 # حداکثر درخواست‌های همزمان از پایتون به سرویس Node.js
+
+# --- Local CPU translation model (Tencent Hy-MT3) ---
+LOCAL_MODEL_REPO_ID = "tencent/Hy-MT3-1.8B-GGUF"
+LOCAL_MODEL_FILENAME = "Hy-MT3-1.8B-Q4_K_M.gguf"
+LOCAL_MODEL_REVISION = "0296962"
+LOCAL_MODEL_DOWNLOAD_URL = (
+    f"https://huggingface.co/{LOCAL_MODEL_REPO_ID}/resolve/{LOCAL_MODEL_REVISION}/"
+    f"{LOCAL_MODEL_FILENAME}?download=true"
+)
+LOCAL_MODEL_CONTEXT_SIZE = 8192
+LOCAL_MODEL_MAX_OUTPUT_TOKENS = 4096
+LOCAL_MODEL_DEFAULT_THREADS = 0  # صفر یعنی انتخاب تطبیقی بر اساس CPU
+LOCAL_MODEL_EXPECTED_SIZE = 1348432160
+LOCAL_MODEL_SHA256 = "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942"
+
+# Pinned llama-cpp-python / llama.cpp commits required by Hy-MT3 hunyuan-dense.
+LOCAL_LLAMA_CPP_PYTHON_COMMIT = "c4efd1b38fdf97a6c6c132ae5fa8c80f6bfbd400"
+LOCAL_LLAMA_CPP_COMMIT = "56354d960f6da37d0de1d52f3cc5254b24298423"
+LOCAL_LLAMA_CPP_MINIMUM_COMMIT = "5a09582d80600fb5b0a8966e870061bddc8a3732"
+LOCAL_LLAMA_CPP_MARKER_FILENAME = ".teleranslate_llama_cpp_backend_commit"
+
+# Telegram automatic proxy discovery defaults (editable in Settings).
+DEFAULT_TELEGRAM_PROXY_SOURCES = [
+    {
+        "name": "monosans/proxy-list",
+        "protocol": "socks5",
+        "url": "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/socks5.txt",
+        "enabled": True,
+    },
+    {
+        "name": "ProxyScraper/ProxyScraper",
+        "protocol": "socks5",
+        "url": "https://raw.githubusercontent.com/ProxyScraper/ProxyScraper/main/socks5.txt",
+        "enabled": True,
+    },
+]
+TELEGRAM_PROXY_WORKERS = 16
+TELEGRAM_PROXY_HEALTH_INTERVAL_MS = 60_000
+TELEGRAM_PROXY_FAILURE_THRESHOLD = 3
 
 # --- ثابت‌های پیش‌فرض برای URLهای هر مسیر ترجمه (بدون تغییر) ---
 # این URLها توسط TranslationHandler به سرویس Node.js ارسال می‌شوند.

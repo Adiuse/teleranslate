@@ -1,0 +1,5 @@
+# Optional dependencies used by the local CPU translation engine.
+# llama-cpp-python is built from a pinned upstream commit by:
+#   bash PyQtApp/scripts/install_local_cpu_runtime.sh
+psutil>=5.9,<8
+opencc-python-reimplemented>=0.1.7,<0.2

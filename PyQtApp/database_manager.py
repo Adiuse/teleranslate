@@ -4,6 +4,7 @@ import sqlite3
 import datetime
 
 from . import constants
+from .log_sanitizer import sanitize_log_message
 
 class DatabaseManager:
     def __init__(self, db_path: str, logger_callback=None):
@@ -13,11 +14,12 @@ class DatabaseManager:
         self._init_database()
 
     def _log(self, message, level=constants.LOG_LEVEL_INFO):
+        safe_message = sanitize_log_message(message)
         if self._logger_callback:
-            self._logger_callback(message, level)
+            self._logger_callback(safe_message, level)
         else:
             timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            print(f"[{timestamp}] [{level}] [DBManager] {message}")
+            print(f"[{timestamp}] [{level}] [DBManager] {safe_message}")
 
     def _table_has_column(self, table_name: str, column_name: str) -> bool:
         if not self.db_conn:
@@ -81,6 +83,7 @@ class DatabaseManager:
                     source_lang TEXT,
                     target_lang TEXT,
                     translation_timestamp TEXT,
+                    translation_provider TEXT DEFAULT NULL,
                     telegram_message_id INTEGER DEFAULT NULL,
                     last_updated INTEGER DEFAULT (strftime('%s', 'now'))
                 )
@@ -91,6 +94,7 @@ class DatabaseManager:
             self._add_column_if_not_exists("translations", MEDIA_LOCAL_PATH_COLUMN, "TEXT DEFAULT NULL")
             self._add_column_if_not_exists("translations", MEDIA_TYPE_COLUMN, "TEXT DEFAULT NULL")
             self._add_column_if_not_exists("translations", THUMBNAIL_LOCAL_PATH_COLUMN, "TEXT DEFAULT NULL")
+            self._add_column_if_not_exists("translations", "translation_provider", "TEXT DEFAULT NULL")
             self._add_column_if_not_exists("translations", "telegram_message_id", "INTEGER DEFAULT NULL")
 
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_chat_id_timestamp ON translations (chat_id, timestamp)")
@@ -117,12 +121,12 @@ class DatabaseManager:
             cursor.execute(f"CREATE INDEX IF NOT EXISTS idx_chat_list_title ON {constants.CHAT_LIST_TABLE_NAME} (title)")
 
             self.db_conn.commit()
-            self._log(f"پایگاه داده SQLite در {self.db_path} با موفقیت باز/ایجاد شد.", constants.LOG_LEVEL_DB_INIT)
+            self._log("پایگاه داده SQLite با موفقیت باز/ایجاد شد؛ مسیر فایل مخفی است.", constants.LOG_LEVEL_DB_INIT)
         except sqlite3.Error as e:
-            error_msg = f"خطا در اتصال یا ایجاد جداول پایگاه داده SQLite ({self.db_path}): {e}"
+            error_msg = f"خطا در راه‌اندازی پایگاه داده SQLite: {type(e).__name__}"
             self._log(error_msg, constants.LOG_LEVEL_DB_ERROR)
             self.db_conn = None
-            raise RuntimeError(error_msg)
+            raise RuntimeError(error_msg) from e
 
     def execute_query(self, query: str, params: tuple = (), fetch_one: bool = False, fetch_all: bool = False, commit: bool = False):
         """
@@ -145,7 +149,11 @@ class DatabaseManager:
                 return cursor.fetchall()
             return True
         except sqlite3.Error as e:
-            self._log(f"خطای SQLite: {e}\nQuery: {query}\nParams: {params}", constants.LOG_LEVEL_DB_ERROR)
+            # SQL parameters can contain message bodies, translations and private IDs.
+            self._log(
+                f"خطای SQLite هنگام اجرای عملیات پایگاه داده: {type(e).__name__}",
+                constants.LOG_LEVEL_DB_ERROR,
+            )
             return None
 
     def upsert_message_data(self, msg_data: dict) -> bool:
@@ -155,13 +163,20 @@ class DatabaseManager:
                 self._log(f"خطا: کلید ضروری '{key}' برای ذخیره پیام در DB موجود نیست. GUMID: {msg_data.get('gumid')}", constants.LOG_LEVEL_DB_ERROR)
                 return False
 
+        provider = msg_data.get("translation_provider")
+        if provider is not None:
+            provider = str(provider).strip().lower()
+            if provider not in {"gemini", "local"}:
+                self._log("Provider ترجمه نامعتبر است؛ ذخیره پیام انجام نشد.", constants.LOG_LEVEL_DB_ERROR)
+                return False
+
         query = """
             INSERT INTO translations (
                 gumid, chat_id, sender, original_message,
                 media_local_path, media_type, thumbnail_local_path,
                 translated_message, direction, timestamp, source_lang, target_lang,
-                translation_timestamp, telegram_message_id, last_updated
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, strftime('%s', 'now'))
+                translation_timestamp, translation_provider, telegram_message_id, last_updated
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, strftime('%s', 'now'))
             ON CONFLICT(gumid) DO UPDATE SET
                 chat_id = excluded.chat_id,
                 sender = excluded.sender,
@@ -175,6 +190,7 @@ class DatabaseManager:
                 source_lang = COALESCE(excluded.source_lang, source_lang),
                 target_lang = COALESCE(excluded.target_lang, target_lang),
                 translation_timestamp = COALESCE(excluded.translation_timestamp, translation_timestamp),
+                translation_provider = COALESCE(excluded.translation_provider, translation_provider),
                 telegram_message_id = COALESCE(excluded.telegram_message_id, telegram_message_id),
                 last_updated = strftime('%s', 'now')
         """
@@ -184,7 +200,7 @@ class DatabaseManager:
             msg_data.get("media_local_path"), msg_data.get("media_type"), msg_data.get("thumbnail_local_path"),
             msg_data.get("translated_message"), msg_data.get("direction"), msg_data.get("timestamp"),
             msg_data.get("source_lang"), msg_data.get("target_lang"), msg_data.get("translation_timestamp"),
-            msg_data.get("telegram_message_id")
+            provider, msg_data.get("telegram_message_id")
         )
         result_rowcount = self.execute_query(query, params, commit=True)
 
@@ -202,7 +218,7 @@ class DatabaseManager:
             SELECT chat_id, sender, original_message,
                    media_local_path, media_type, thumbnail_local_path,
                    translated_message, direction, timestamp,
-                   source_lang, target_lang, translation_timestamp, telegram_message_id
+                   source_lang, target_lang, translation_timestamp, translation_provider, telegram_message_id
             FROM translations WHERE gumid = ?
         """
         row = self.execute_query(query, (gumid,), fetch_one=True)
@@ -213,7 +229,7 @@ class DatabaseManager:
                 "media_local_path": row[3], "media_type": row[4], "thumbnail_local_path": row[5],
                 "translated_message": row[6], "direction": row[7], "timestamp": row[8],
                 "source_lang": row[9], "target_lang": row[10], "translation_timestamp": row[11],
-                "telegram_message_id": row[12]
+                "translation_provider": row[12], "telegram_message_id": row[13]
             }
         return None
 
@@ -231,7 +247,7 @@ class DatabaseManager:
             SELECT gumid, sender, original_message,
                    media_local_path, media_type, thumbnail_local_path,
                    translated_message, direction, timestamp,
-                   source_lang, target_lang, translation_timestamp, telegram_message_id
+                   source_lang, target_lang, translation_timestamp, translation_provider, telegram_message_id
             FROM translations
             WHERE chat_id = ?
             ORDER BY timestamp {sort_order}
@@ -247,7 +263,7 @@ class DatabaseManager:
                     "media_local_path": row[3], "media_type": row[4], "thumbnail_local_path": row[5],
                     "translated_message": row[6], "direction": row[7], "timestamp": row[8],
                     "source_lang": row[9], "target_lang": row[10], "translation_timestamp": row[11],
-                    "telegram_message_id": row[12]
+                    "translation_provider": row[12], "telegram_message_id": row[13]
                 })
         elif rows is not None:
              self._log(f"هیچ پیامی برای چت {chat_id} با شرایط داده شده یافت نشد.", constants.LOG_LEVEL_DB_QUERY)
@@ -339,7 +355,7 @@ class DatabaseManager:
         query = """
             SELECT gumid, chat_id, sender, original_message,
                    media_local_path, media_type, thumbnail_local_path,
-                   direction, timestamp, source_lang, target_lang, telegram_message_id
+                   direction, timestamp, source_lang, target_lang, translation_provider, telegram_message_id
             FROM translations
             WHERE chat_id = ? AND (translated_message IS NULL OR translated_message = '')
                   AND (original_message IS NOT NULL AND original_message != '' OR media_local_path IS NOT NULL)
@@ -354,7 +370,7 @@ class DatabaseManager:
                     "message_text": row[3], "original_message": row[3],
                     "media_local_path": row[4], "media_type": row[5], "thumbnail_local_path": row[6],
                     "direction": row[7], "timestamp": row[8], "source_lang": row[9],
-                    "target_lang": row[10], "telegram_message_id": row[11]
+                    "target_lang": row[10], "translation_provider": row[11], "telegram_message_id": row[12]
                 })
             self._log(f"{len(messages)} پیام ترجمه نشده برای چت {chat_id} از DB بارگذاری شد.", constants.LOG_LEVEL_DB_QUERY)
         elif rows is not None:
@@ -368,7 +384,7 @@ class DatabaseManager:
         query = """
             SELECT gumid, chat_id, sender, original_message,
                    media_local_path, media_type, thumbnail_local_path,
-                   translated_message, direction, timestamp, source_lang, target_lang, telegram_message_id
+                   translated_message, direction, timestamp, source_lang, target_lang, translation_provider, telegram_message_id
             FROM translations
             WHERE chat_id = ?
             ORDER BY timestamp DESC
@@ -383,7 +399,8 @@ class DatabaseManager:
                     "message_text": row[3], "original_message": row[3],
                     "media_local_path": row[4], "media_type": row[5], "thumbnail_local_path": row[6],
                     "translated_message": row[7], "direction": row[8], "timestamp": row[9],
-                    "source_lang": row[10], "target_lang": row[11], "telegram_message_id": row[12]
+                    "source_lang": row[10], "target_lang": row[11],
+                    "translation_provider": row[12], "telegram_message_id": row[13]
                 })
             return messages[::-1]
         elif rows is not None:
@@ -448,10 +465,10 @@ class DatabaseManager:
         
         result_rowcount = self.execute_query(query, params, commit=True)
         if result_rowcount is not None:
-            self._log(f"اطلاعات چت {chat_id} ('{title}') در DB ذخیره/آپدیت شد (بدون تغییر unread_count در بخش آپدیت).", constants.LOG_LEVEL_DB_ACTION)
+            self._log("اطلاعات چت در DB ذخیره/آپدیت شد؛ عنوان و شناسه در Log ثبت نشدند.", constants.LOG_LEVEL_DB_ACTION)
             return True
         else:
-            self._log(f"خطا در ذخیره/آپدیت اطلاعات چت {chat_id} ('{title}') در DB.", constants.LOG_LEVEL_DB_ERROR)
+            self._log("خطا در ذخیره/آپدیت اطلاعات چت در DB؛ عنوان و شناسه مخفی هستند.", constants.LOG_LEVEL_DB_ERROR)
             return False
 
     def increment_chat_unread_count(self, chat_id: str) -> int | None:
