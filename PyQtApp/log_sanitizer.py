@@ -40,7 +40,7 @@ _TELEGRAM_USERNAME = re.compile(r"(?<![\w\]])@[A-Za-z0-9_]{5,}")
 _PHONE_NUMBER = re.compile(r"(?<![\w])\+\d[\d .()\-]{5,}\d(?!\w)")
 _QUOTED_PATH = re.compile(r"""(?i)(["'])(?:/[^\r\n"']+|[A-Z]:\\[^\r\n"']+)\1""")
 _PERSIAN_LABELED_PATH = re.compile(
-    r"مسیر(?:\s+[\w‌-]+){0,4}\s*[:=]\s*(?:'[^']*'|\"[^\"]*\"|/[^\r\n,;]+|[A-Z]:\\\\[^\r\n,;]+)"
+    r"مسیر(?:\s+[\w‌-]+){0,4}\s*[:=]\s*(?:'[^']*'|\"[^\"]*\"|/[^\r\n,;]+|[A-Z]:\\[^\r\n,;]+)"
 )
 _LABELED_PATH = re.compile(
     r"""(?ix)
