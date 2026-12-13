@@ -158,6 +158,15 @@ class TelegramManagerErrorClassificationTests(unittest.IsolatedAsyncioTestCase):
             await manager.connect()
         self.assertNotIsInstance(caught.exception, ProxyError)
 
+    async def test_credential_callback_exceptions_do_not_echo_submitted_secrets(self):
+        async def provide_code():
+            raise RuntimeError("private-phone-code-12345")
+
+        manager = self.make_manager(FakeClient())
+        with self.assertRaises(AuthenticationError) as caught:
+            await manager.connect(phone_code_callback=provide_code)
+        self.assertNotIn("private-phone-code-12345", str(caught.exception))
+
     async def test_unexpected_transport_setup_error_is_not_proxy_error(self):
         manager = self.make_manager(FakeClient(connect_error=RuntimeError("unexpected")))
         with self.assertRaises(TelegramManagerError) as caught:
