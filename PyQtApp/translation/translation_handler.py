@@ -16,6 +16,7 @@ try:
 except ImportError:
     websockets = None
 from .. import constants
+from ..log_sanitizer import sanitize_log_message
 from ..utils import process_text_for_translation_state2
 from ..text_processors import remove_persian_chars # <--- تغییر: ایمپورت فانکشن جدید
 from .local_model_worker import LocalModelWorker
@@ -142,7 +143,10 @@ class TranslationHandler(QObject):
         """
         valid_levels = [getattr(constants, attr) for attr in dir(constants) if attr.startswith("LOG_LEVEL_")]
         if level not in valid_levels: level = constants.LOG_LEVEL_INFO
-        self.log_message_signal.emit(f"{LOG_PREFIX_HANDLER} {message}", level)
+        self.log_message_signal.emit(
+            f"{LOG_PREFIX_HANDLER} {sanitize_log_message(message)}",
+            level,
+        )
 
     def _ensure_node_process_stopped(self):
         """
@@ -282,6 +286,8 @@ class TranslationHandler(QObject):
             if not self._local_model_failed:
                 return False
             self._local_retry_requested = True
+            if self._local_worker is not None:
+                self._local_worker.request_stop()
             self._local_thread.quit()
             self.translation_status_update.emit(
                 "درخواست تلاش مجدد ثبت شد؛ پس از توقف امن worker آغاز می‌شود."
@@ -299,8 +305,11 @@ class TranslationHandler(QObject):
         )
 
     def _on_local_thread_finished(self):
-        # The worker is deleted with its owning thread. Clear the Python wrapper
-        # before shutdown/restart code can accidentally call a deleted QObject.
+        # Clear both wrappers before shutdown/restart code can touch deleted QObjects.
+        finished_thread = self.sender()
+        if finished_thread is not None and self._local_thread is finished_thread:
+            self._local_thread = None
+            finished_thread.deleteLater()
         self._local_worker = None
         self.local_worker_stopped.emit()
 
@@ -323,7 +332,7 @@ class TranslationHandler(QObject):
         self._local_model_failed = False
         self._local_model_error = ""
         self._log(
-            f"Local CPU model is ready: {model_path}",
+            f"Local CPU model is ready: {os.path.basename(model_path)}",
             constants.LOG_LEVEL_SUCCESS,
         )
         self.translation_status_update.emit("موتور ترجمه محلی آماده است.")
@@ -429,7 +438,11 @@ class TranslationHandler(QObject):
         try:
             if pipe is None: return 
             for line in iter(pipe.readline, ''):
-                self._log(f"[{pipe_name}] {line.strip()}", constants.LOG_LEVEL_PUPPETEER)
+                # Node stdout/stderr can contain source or translated message text.
+                self._log(
+                    f"[{pipe_name}] Node process emitted {len(line)} characters; content redacted.",
+                    constants.LOG_LEVEL_PUPPETEER,
+                )
         except ValueError:
             self._log(f"ValueError reading from Node.js {pipe_name} (pipe likely closed during shutdown).", constants.LOG_LEVEL_DEBUG)
         except Exception as e:
@@ -513,7 +526,10 @@ class TranslationHandler(QObject):
             async for message_str in self._ws_connection:
                 if self._is_shutting_down:
                     self._log("Shutting down, breaking listen loop.", constants.LOG_LEVEL_DEBUG); break
-                self._log(f"📩 RawMsg RX from Node: {message_str[:250]}...", constants.LOG_LEVEL_WEBSOCKET)
+                self._log(
+                    f"WebSocket response received from Node ({len(message_str)} characters; content redacted).",
+                    constants.LOG_LEVEL_WEBSOCKET,
+                )
                 try:
                     data = json.loads(message_str)
                     gumid = data.get("gumid")
@@ -541,14 +557,28 @@ class TranslationHandler(QObject):
                         if gumid and gumid.startswith("warmup_cmd_") and status == "success":
                             self._log(f"Node.js confirmed warm-up command processed: {data.get('message', 'OK')}", constants.LOG_LEVEL_INFO)
                         else: 
-                            self._log(f"✅ NodeSuccess GUMID {gumid}: '{data.get('translated_message', '')[:50]}...'", constants.LOG_LEVEL_SUCCESS)
+                            self._log(
+                                f"Node translation completed for GUMID {gumid} "
+                                f"({len(str(data.get('translated_message', '')))} characters).",
+                                constants.LOG_LEVEL_SUCCESS,
+                            )
                             self._handle_node_response_success(gumid, data)
                     elif gumid: 
-                         self._log(f"⚠️ Unknown JSON message from Node.js for GUMID {gumid}: {data}", constants.LOG_LEVEL_WARN)
+                         self._log(
+                             f"Unknown Node response for GUMID {gumid}; keys={sorted(data.keys())[:20]}.",
+                             constants.LOG_LEVEL_WARN,
+                         )
                          self._handle_node_response_error(gumid, "پاسخ با فرمت ناشناخته از سرویس Node.js")
                     else: 
-                        self._log(f"⚠️ Unknown JSON message from Node.js (no GUMID or unhandled status): {data}", constants.LOG_LEVEL_WARN)
-                except json.JSONDecodeError: self._log(f"❌ Failed to decode JSON from Node.js: {message_str}", constants.LOG_LEVEL_ERROR)
+                        self._log(
+                            f"Unknown Node response without GUMID; keys={sorted(data.keys())[:20]}.",
+                            constants.LOG_LEVEL_WARN,
+                        )
+                except json.JSONDecodeError:
+                    self._log(
+                        f"Failed to decode Node JSON response ({len(message_str)} characters).",
+                        constants.LOG_LEVEL_ERROR,
+                    )
                 except Exception as e_proc_msg: self._log(f"❌ Error processing message from Node.js: {type(e_proc_msg).__name__} - {e_proc_msg}", constants.LOG_LEVEL_ERROR)
         except websockets.exceptions.ConnectionClosed as e_closed:
             log_level_on_close = constants.LOG_LEVEL_WARN if self._is_shutting_down else constants.LOG_LEVEL_ERROR
@@ -578,7 +608,11 @@ class TranslationHandler(QObject):
         for outgoing messages, and emits the translation_completed signal.
         """
         if gumid not in self._pending_requests:
-            self._log(f"⚠️ Success for GUMID {gumid} but not in pending. Discarding. Response: {response_data.get('translated_message','')[:50]}", constants.LOG_LEVEL_WARN)
+            self._log(
+                f"Success for non-pending GUMID {gumid} discarded; "
+                f"response_length={len(str(response_data.get('translated_message', '')))}.",
+                constants.LOG_LEVEL_WARN,
+            )
             return
 
         original_request_data = self._pending_requests.pop(gumid)
@@ -598,9 +632,9 @@ class TranslationHandler(QObject):
             raw_original_text_for_db = preserved_data.get('raw_original_text', '[متن اصلی خام یافت نشد در preserved_data]')
             original_message_payload = preserved_data.get('original_message_payload', {})
 
-        provider = response_data.get("provider") or (
-            "local" if response_data.get("status") == "success_from_local_model" else "gemini"
-        )
+        # The selected in-process engine is authoritative; never trust a provider
+        # label echoed by a remote Node/WebSocket response.
+        provider = self.engine
         translated_text_from_node = response_data.get("translated_message", "")
         if provider == "local":
             # The local worker has already restored every protected token and emoji.
@@ -629,7 +663,7 @@ class TranslationHandler(QObject):
                 )
                 text_to_emit = remove_persian_chars(final_translated_text_with_emojis_and_prefix)
                 self._log(
-                    f"GUMID {gumid} after Persian removal: '{text_to_emit[:100]}...'",
+                    f"GUMID {gumid} after Persian removal; output_length={len(text_to_emit)}.",
                     constants.LOG_LEVEL_DEBUG,
                 )
         # --- پایان تغییر ---
@@ -688,12 +722,11 @@ class TranslationHandler(QObject):
             )
             return
 
-        # START OF DIAGNOSTIC MODIFICATION
         raw_text_received = message_data_from_main_app.get('raw_original_text_with_all_emojis', "")
-        self._log(f"[DIAGNOSTIC] GUMID:{gumid} - Raw text received from main_app (Length: {len(raw_text_received)}): '{raw_text_received}'", constants.LOG_LEVEL_WARN)
-        # END OF DIAGNOSTIC MODIFICATION
-
-        self._log(f"[AddItem GUMID:{gumid}] Path: {priority_path_key}. Data: {str(message_data_from_main_app)[:100]}...", constants.LOG_LEVEL_QUEUE)
+        self._log(
+            f"[AddItem GUMID:{gumid}] Path: {priority_path_key}; source_length={len(raw_text_received)}.",
+            constants.LOG_LEVEL_QUEUE,
+        )
         if gumid in self._pending_requests or any(item['gumid'] == gumid for item in self._request_queue):
             self._log(f"[AddItem GUMID:{gumid}] Already pending/queued. Ignoring.", constants.LOG_LEVEL_QUEUE_DEBUG); return
         
@@ -743,7 +776,11 @@ class TranslationHandler(QObject):
             is_outgoing_message = "OUTGOING" in path_key_of_request.upper()
             text_to_emit_no_core = final_text_without_translation
             if is_outgoing_message:
-                self._log(f"GUMID {gumid} (outgoing, no core text): Emitting raw original text '{text_to_emit_no_core}'.", constants.LOG_LEVEL_DEBUG)
+                self._log(
+                    f"GUMID {gumid} (outgoing, no translatable core); "
+                    f"original_length={len(text_to_emit_no_core)}.",
+                    constants.LOG_LEVEL_DEBUG,
+                )
             
             original_payload = preserved['original_message_payload']
             completed_data = original_payload.copy()
@@ -752,7 +789,8 @@ class TranslationHandler(QObject):
                 "original_message": final_text_without_translation,
                 "translated_message": text_to_emit_no_core,
                 "translation_timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                "status": "no_text_core_after_emoji_ws"
+                "status": "no_text_core_after_emoji_ws",
+                "translation_provider": self.engine,
             })
             self.translation_completed.emit(completed_data)
             self.translation_status_update.emit(f"{gumid}: متنی برای ترجمه نبود (فقط ایموجی/پیشوند)."); self._emit_queue_status(); return
@@ -1042,14 +1080,15 @@ class TranslationHandler(QObject):
 
             if self._local_thread is not None:
                 if self._local_thread.isRunning():
+                    # Never block the GUI thread waiting for native inference.
+                    # request_stop() is observed by the worker; finished is
+                    # handled asynchronously by _on_local_thread_finished.
                     self._local_thread.quit()
-                    if not self._local_thread.wait(30000):
-                        self._log(
-                            "Local model worker is still running; keep the application alive "
-                            "until its native operation has finished.",
-                            constants.LOG_LEVEL_WARN,
-                        )
-                        return False
+                    self._log(
+                        "Local worker stop requested; waiting asynchronously for native resources to close.",
+                        constants.LOG_LEVEL_WARN,
+                    )
+                    return False
                 self._local_thread.deleteLater()
 
             self._local_thread = None
