@@ -107,7 +107,7 @@ def is_simplified_chinese_language_code(language_code: str) -> bool:
 
 
 _PROTECTED_TEXT_PATTERN = re.compile(
-    r"ZXQKEEP[0-9A-F]{16}\d{6}QXZ"
+    r"[^\s]*ZXQKEEP[^\s]*"
     r"|\x60{3}[\s\S]*?\x60{3}"
     r"|\x60[^\x60\r\n]+\x60"
     r"|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
@@ -185,6 +185,18 @@ def restore_translation_tokens(
     expected = set(protected_tokens)
     if any(not isinstance(marker, str) or not _MARKER_RE.fullmatch(marker) for marker in expected):
         raise ValueError("ساختار داخلی Marker محافظت‌شده معتبر نیست.")
+
+    # The reserved namespace must never appear in model output except as
+    # one of this request's exact expected markers. This also catches malformed
+    # or partial markers, including when the source had no protected tokens.
+    for occurrence in re.finditer("ZXQKEEP", translated_text):
+        if not any(
+            translated_text.startswith(marker, occurrence.start())
+            for marker in expected
+        ):
+            raise ValueError(
+                "مدل Marker ناشناخته یا ناقصی تولید کرده است؛ خروجی برای حفظ یکپارچگی رد شد."
+            )
 
     # Reject markers invented by the model, including valid-looking markers from
     # another request. A random per-request nonce prevents source-text collisions.
