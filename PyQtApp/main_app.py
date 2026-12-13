@@ -1124,9 +1124,9 @@ class LocalTranslatorApp(QMainWindow):
                             )
                             if downloaded_path:
                                 profile_photo_local_path = downloaded_path
-                                self._log(f"عکس پروفایل برای چت '{title}' در '{profile_photo_local_path}' ذخیره/به‌روز شد.", constants.LOG_LEVEL_DEBUG)
+                                self._log("عکس پروفایل چت ذخیره/به‌روز شد؛ عنوان چت و مسیر فایل مخفی هستند.", constants.LOG_LEVEL_DEBUG)
                         except Exception as e_photo_dl:
-                            self._log(f"خطا در دانلود عکس پروفایل چت '{title}': {e_photo_dl}", constants.LOG_LEVEL_ERROR)
+                            self._log(f"خطا در دانلود عکس پروفایل چت: {type(e_photo_dl).__name__}.", constants.LOG_LEVEL_ERROR)
                     
                     last_msg_telethon_obj = dialog_info.get('message')
                     last_msg_date_ts = None
@@ -1165,7 +1165,7 @@ class LocalTranslatorApp(QMainWindow):
     async def _refresh_active_chat_after_reconnect(self):
         if not self.current_selected_chat_id:
             return
-        self._log(f"رفرش چت فعال ({self.current_selected_chat_title}) پس از اتصال مجدد...", constants.LOG_LEVEL_INFO)
+        self._log("رفرش چت فعال پس از اتصال مجدد...", constants.LOG_LEVEL_INFO)
         # واکشی پیام‌های جدیدتر از آخرین پیام موجود در دیتابیس
         newest_message_in_db = self.db_manager.get_messages_for_chat(self.current_selected_chat_id, limit=1, sort_order="DESC")
         min_id_for_api_refresh = 0 # اگر پیامی در DB نیست، همه را بگیر
@@ -1184,7 +1184,7 @@ class LocalTranslatorApp(QMainWindow):
 
     @qtinter.asyncslot 
     async def _handle_chat_selected_from_sidebar(self, selected_chat_id: str, selected_chat_title: str):
-        self._log(f"کاربر چت '{selected_chat_title}' (ID: {selected_chat_id}) را از سایدبار انتخاب کرد.", constants.LOG_LEVEL_UI)
+        self._log("کاربر یک چت را از سایدبار انتخاب کرد؛ عنوان و شناسه ثبت نشدند.", constants.LOG_LEVEL_UI)
 
         # اگر چت فعال است، فقط شمارنده آن را صفر کن و از بقیه منطق صرف نظر کن
         if self.current_selected_chat_id == selected_chat_id:
@@ -1211,7 +1211,7 @@ class LocalTranslatorApp(QMainWindow):
         self.current_selected_chat_id = selected_chat_id
         self.current_selected_chat_title = selected_chat_title
         self.chat_activated_timestamp[selected_chat_id] = datetime.datetime.now(datetime.timezone.utc)
-        self._log(f"چت فعال به '{selected_chat_title}' (ID: {selected_chat_id}) تغییر کرد. زمان فعال‌سازی: {self.chat_activated_timestamp[selected_chat_id].isoformat()}", constants.LOG_LEVEL_INFO)
+        self._log(f"چت فعال تغییر کرد. زمان فعال‌سازی: {self.chat_activated_timestamp[selected_chat_id].isoformat()}", constants.LOG_LEVEL_INFO)
 
         # --- صفر کردن شمارنده پیام خوانده نشده برای چت تازه انتخاب شده ---
         if self.db_manager:
@@ -1256,7 +1256,7 @@ class LocalTranslatorApp(QMainWindow):
             self.db_manager.update_chat_last_interaction(selected_chat_id)
 
         # بارگذاری پیام‌های موجود در DB برای چت انتخاب شده
-        self._log(f"بارگذاری پیام‌های موجود در DB برای چت '{selected_chat_title}' (ID: {selected_chat_id})...", constants.LOG_LEVEL_DB_QUERY)
+        self._log("بارگذاری پیام‌های موجود در DB برای چت فعال...", constants.LOG_LEVEL_DB_QUERY)
         messages_from_db = []
         if self.db_manager:
             messages_from_db = self.db_manager.get_messages_for_chat(
@@ -1266,19 +1266,19 @@ class LocalTranslatorApp(QMainWindow):
             )
 
         if messages_from_db:
-            self._log(f"{len(messages_from_db)} پیام از DB برای چت '{selected_chat_title}' بارگذاری شد.", constants.LOG_LEVEL_INFO)
+            self._log(f"{len(messages_from_db)} پیام از DB برای چت فعال بارگذاری شد.", constants.LOG_LEVEL_INFO)
             for msg_data in messages_from_db:
                 if hasattr(self, 'message_area_widget'):
                     self.message_area_widget.add_or_update_message(msg_data, on_load=True, add_to_top=False)
         else:
-            self._log(f"هیچ پیامی برای چت '{selected_chat_title}' در DB یافت نشد.", constants.LOG_LEVEL_INFO)
+            self._log("هیچ پیامی برای چت فعال در DB یافت نشد.", constants.LOG_LEVEL_INFO)
 
         if hasattr(self, 'message_area_widget'):
              self.message_area_widget.set_initial_load_done()
 
         # اگر تلگرام متصل است، پیام‌های جدیدتر را از API واکشی کن
         if can_interact_with_chat:
-            self._log(f"تلگرام متصل است. بررسی پیام‌های جدیدتر چت '{selected_chat_title}' از API...", constants.LOG_LEVEL_INFO)
+            self._log("تلگرام متصل است. بررسی پیام‌های جدیدتر چت فعال از API...", constants.LOG_LEVEL_INFO)
             newest_message_in_db = self.db_manager.get_messages_for_chat(selected_chat_id, limit=1, sort_order="DESC") if self.db_manager else []
             min_id_for_api_fetch = newest_message_in_db[0]['telegram_message_id'] if newest_message_in_db and newest_message_in_db[0].get('telegram_message_id') else 0
 
@@ -1289,7 +1289,7 @@ class LocalTranslatorApp(QMainWindow):
                 min_id=min_id_for_api_fetch,
                 add_to_top=False
             )
-            self._log(f"واکشی پیام‌های جدیدتر چت '{selected_chat_title}' از API تکمیل شد.", constants.LOG_LEVEL_INFO)
+            self._log("واکشی پیام‌های جدیدتر چت فعال از API تکمیل شد.", constants.LOG_LEVEL_INFO)
 
             # --- حذف منطق ارسال پیام‌های ورودی ترجمه نشده (از DB و API) برای ترجمه گروهی ---
             # این پیام‌ها فقط با دکمه‌های ترجمه گروهی باید برای ترجمه ارسال شوند.
@@ -1302,7 +1302,7 @@ class LocalTranslatorApp(QMainWindow):
             # --- پایان حذف منطق ---
 
         else:
-            self._log(f"تلگرام متصل نیست. از واکشی پیام‌های جدیدتر چت '{selected_chat_title}' و ارسال پیام‌های خوانده نشده برای ترجمه صرف نظر شد.", constants.LOG_LEVEL_INFO)
+            self._log("تلگرام متصل نیست؛ واکشی پیام‌های جدیدتر چت فعال و ارسال پیام‌های خوانده‌نشده برای ترجمه انجام نشد.", constants.LOG_LEVEL_INFO)
 
 
     @qtinter.asyncslot # اطمینان از اجرای آسنکرون
@@ -1319,7 +1319,7 @@ class LocalTranslatorApp(QMainWindow):
             if hasattr(self.message_area_widget, 'set_loading_more_status'): self.message_area_widget.set_loading_more_status(False)
             return
 
-        self._log(f"اسکرول به بالا در چت '{self.current_selected_chat_title}'. بارگذاری پیام‌های قدیمی‌تر...", constants.LOG_LEVEL_INFO)
+        self._log("اسکرول به بالای چت فعال؛ بارگذاری پیام‌های قدیمی‌تر...", constants.LOG_LEVEL_INFO)
         if hasattr(self.message_area_widget, 'set_loading_more_status'): self.message_area_widget.set_loading_more_status(True)
 
         offset_msg_id_for_api = 0 # شناسه پیامی که باید تاریخچه از قبل آن واکشی شود
@@ -1329,7 +1329,7 @@ class LocalTranslatorApp(QMainWindow):
             offset_msg_id_for_api = oldest_displayed_message_data.get("telegram_message_id")
             # اگر شناسه پیام خیلی کوچک است (مثلاً ۱)، احتمالاً به ابتدای تاریخچه رسیده‌ایم
             if offset_msg_id_for_api <= 1 and self.telegram_manager and self.telegram_manager.is_connected():
-                self._log(f"به ابتدای تاریخچه چت '{self.current_selected_chat_title}' در تلگرام رسیده‌ایم (offset_id <= 1).", constants.LOG_LEVEL_INFO)
+                self._log("به ابتدای تاریخچه چت فعال در تلگرام رسیده‌ایم (offset_id <= 1).", constants.LOG_LEVEL_INFO)
                 if hasattr(self.message_area_widget, 'set_reached_history_end'): self.message_area_widget.set_reached_history_end(True)
                 if hasattr(self.message_area_widget, 'set_loading_more_status'): self.message_area_widget.set_loading_more_status(False)
                 return
