@@ -305,9 +305,14 @@ class TranslationHandler(QObject):
         )
 
     def _on_local_thread_finished(self):
-        # Clear both wrappers before shutdown/restart code can touch deleted QObjects.
+        # Ignore a queued finished signal from an older thread if a replacement
+        # worker has already been created.
         finished_thread = self.sender()
-        if finished_thread is not None and self._local_thread is finished_thread:
+        if finished_thread is not None and self._local_thread is not finished_thread:
+            finished_thread.deleteLater()
+            return
+
+        if finished_thread is not None:
             self._local_thread = None
             finished_thread.deleteLater()
         self._local_worker = None
