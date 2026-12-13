@@ -19,6 +19,8 @@ from .local_translation_utils import (
     language_name,
     resolve_cpu_threads,
     select_runtime_profile,
+    detect_available_cpu_count,
+    effective_available_memory_bytes,
     is_simplified_chinese_language_code,
     protect_translation_tokens,
     restore_translation_tokens,
@@ -63,11 +65,12 @@ class LocalModelWorker(QObject):
             except Exception:
                 pass
 
-    @staticmethod
-    def _sha256_file(path: Path) -> str:
+    def _sha256_file(self, path: Path, cancel_event: threading.Event | None = None) -> str:
         digest = hashlib.sha256()
         with path.open("rb") as model_file:
             for chunk in iter(lambda: model_file.read(8 * 1024 * 1024), b""):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("بررسی فایل مدل به درخواست توقف لغو شد.")
                 digest.update(chunk)
         return digest.hexdigest()
 
@@ -76,10 +79,19 @@ class LocalModelWorker(QObject):
             return (
                 path.is_file()
                 and path.stat().st_size == constants.LOCAL_MODEL_EXPECTED_SIZE
-                and self._sha256_file(path) == constants.LOCAL_MODEL_SHA256
+                and self._sha256_file(path, self._stop_event) == constants.LOCAL_MODEL_SHA256
             )
         except OSError:
             return False
+
+    def __del__(self):
+        # QThread has stopped before QObject destruction; release native memory
+        # even when shutdown occurred while the worker was idle between requests.
+        try:
+            self.request_stop()
+            self._release_model()
+        except Exception:
+            pass
 
     def _download_model(self) -> str:
         model_dir = Path(self.model_dir).expanduser()
@@ -107,7 +119,7 @@ class LocalModelWorker(QObject):
             etag_path.unlink(missing_ok=True)
             existing_size = 0
         elif existing_size == expected_size:
-            if self._sha256_file(partial_path) == expected_sha256:
+            if self._sha256_file(partial_path, self._stop_event) == expected_sha256:
                 os.replace(partial_path, destination)
                 etag_path.unlink(missing_ok=True)
                 return str(destination)
@@ -223,7 +235,9 @@ class LocalModelWorker(QObject):
             etag_path.unlink(missing_ok=True)
             raise RuntimeError("اندازه فایل دانلودشده از اندازه نسخه تأییدشده بیشتر است.")
 
-        actual_sha256 = self._sha256_file(partial_path)
+        if self._stop_event.is_set():
+            raise InterruptedError("بررسی مدل به درخواست توقف لغو شد.")
+        actual_sha256 = self._sha256_file(partial_path, self._stop_event)
         if actual_sha256 != expected_sha256:
             partial_path.unlink(missing_ok=True)
             etag_path.unlink(missing_ok=True)
@@ -288,13 +302,14 @@ class LocalModelWorker(QObject):
                 return
 
             # Re-read available RAM after download and immediately before model load.
-            available_memory = int(psutil.virtual_memory().available)
+            host_available_memory = int(psutil.virtual_memory().available)
+            available_memory = effective_available_memory_bytes(host_available_memory)
             self._context_size, batch_size = select_runtime_profile(available_memory)
 
             self.status_update.emit("مدل دریافت شد؛ در حال بارگذاری مدل محلی روی CPU...")
             cpu_threads = resolve_cpu_threads(
                 self.requested_threads,
-                os.cpu_count(),
+                detect_available_cpu_count(),
             )
             available_gib = available_memory / (1024 ** 3)
             self.status_update.emit(
@@ -312,6 +327,9 @@ class LocalModelWorker(QObject):
                 use_mlock=False,
                 verbose=False,
             )
+            if self._stop_event.is_set():
+                self._release_model()
+                return
 
             metadata = getattr(self._llm, "metadata", {}) or {}
             architecture = str(metadata.get("general.architecture", "")).lower().replace("_", "-")
@@ -366,7 +384,11 @@ class LocalModelWorker(QObject):
             target_language = language_name(target_language_code)
             protected_source, protected_tokens = protect_translation_tokens(source_text)
             prompt = build_translation_prompt(protected_source, target_language)
+            if self._stop_event.is_set():
+                return
             prompt_tokens = len(self._llm.tokenize(prompt.encode("utf-8")))
+            if self._stop_event.is_set():
+                return
             max_tokens = calculate_max_new_tokens(
                 prompt_tokens,
                 context_size=self._context_size,
@@ -387,6 +409,8 @@ class LocalModelWorker(QObject):
 
             output_parts: list[str] = []
             try:
+                if self._stop_event.is_set():
+                    return
                 for chunk in stream:
                     if self._stop_event.is_set():
                         return
@@ -400,7 +424,10 @@ class LocalModelWorker(QObject):
             finally:
                 close_stream = getattr(stream, "close", None)
                 if callable(close_stream):
-                    close_stream()
+                    try:
+                        close_stream()
+                    except Exception:
+                        pass
 
             if self._stop_event.is_set():
                 return
