@@ -31,6 +31,13 @@ class SensitiveLogRedactionTests(unittest.TestCase):
         self.assertNotIn("998877", redacted)
         self.assertNotIn("@private_user", redacted)
 
+    def test_redacts_absolute_posix_and_windows_paths_without_corrupting_urls(self):
+        message = "model=/home/alice/private/model.gguf; cache=C:\\Users\\Alice\\cache; url=https://example.com/a/b"
+        redacted = sanitize_log_message(message)
+        self.assertNotIn("/home/alice/private/model.gguf", redacted)
+        self.assertNotIn("C:\\Users\\Alice\\cache", redacted)
+        self.assertIn("https://example.com/a/b", redacted)
+
     def test_caps_unbounded_log_payloads(self):
         redacted = sanitize_log_message("x" * 5000)
         self.assertLessEqual(len(redacted), 4020)
