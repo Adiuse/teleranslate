@@ -802,7 +802,7 @@ class TranslationHandler(QObject):
                 "original_message": final_text_without_translation,
                 "translated_message": text_to_emit_no_core,
                 "translation_timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                "status": "no_text_core_after_emoji_ws",
+                "status": "no_text_to_translate_after_emoji_processing_ws",
                 "translation_provider": self.engine,
             })
             self.translation_completed.emit(completed_data)
