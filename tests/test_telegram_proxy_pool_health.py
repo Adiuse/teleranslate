@@ -190,6 +190,21 @@ class ProxyHealthGenerationTests(unittest.TestCase):
         manager._start_health_probe()
         self.assertTrue(manager._health_probe_due)
 
+    def test_legacy_flat_fetch_payload_updates_its_source_pool(self):
+        manager, config = self.make_manager()
+        new_proxy = endpoint("8.8.4.4", "primary")
+
+        manager._handle_fetch_completed({
+            "proxies": [new_proxy],
+            "stats": [],
+            "fetched_at": "2026-12-13T00:00:00+00:00",
+            "cancelled": False,
+            "error": "",
+        })
+
+        self.assertIn(new_proxy, manager._pool)
+        self.assertEqual(config.pool, manager._pool)
+
     def test_global_fetch_failure_is_reported_and_keeps_existing_pool(self):
         manager, config = self.make_manager()
         old_proxy = endpoint("1.1.1.1", "backup")
