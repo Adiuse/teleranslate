@@ -334,7 +334,11 @@ def detect_available_cpu_count(
                 except ValueError:
                     pass
         elif "cpu" in controllers.split(","):
-            base_candidates = (root / "cpu" / relative, root / relative)
+            base_candidates = (
+                root / "cpu" / relative,
+                root / "cpu,cpuacct" / relative,
+                root / relative,
+            )
             for base in base_candidates:
                 try:
                     quota = int(_read_cgroup_file(base / "cpu.cfs_quota_us"))
