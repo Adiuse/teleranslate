@@ -107,7 +107,8 @@ def is_simplified_chinese_language_code(language_code: str) -> bool:
 
 
 _PROTECTED_TEXT_PATTERN = re.compile(
-    r"\x60{3}[\s\S]*?\x60{3}"
+    r"ZXQKEEP[0-9A-F]{16}\d{6}QXZ"
+    r"|\x60{3}[\s\S]*?\x60{3}"
     r"|\x60[^\x60\r\n]+\x60"
     r"|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
     r"|(?:https?://|www\.)[^\s<>()]+"
