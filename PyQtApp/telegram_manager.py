@@ -176,6 +176,11 @@ class TelegramManager:
                 await self.client.connect()
             except asyncio.CancelledError:
                 raise
+            except (errors.AuthKeyError, errors.AuthKeyUnregisteredError) as error:
+                self._is_connected = False
+                raise AuthenticationError(
+                    f"Invalid session or auth key ({type(error).__name__}). Please re-authenticate."
+                ) from error
             except errors.RPCError as error:
                 self._is_connected = False
                 raise TelegramRPCError(f"Telegram RPC error during transport setup: {type(error).__name__}: {error}") from error
