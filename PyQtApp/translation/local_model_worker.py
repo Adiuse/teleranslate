@@ -454,6 +454,8 @@ class LocalModelWorker(QObject):
                 translated_text,
                 protected_tokens,
             )
+            if self._stop_event.is_set():
+                return
             self.translation_succeeded.emit(gumid, translated_text)
         except Exception as error:
             if not self._stop_event.is_set():
