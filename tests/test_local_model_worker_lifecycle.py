@@ -1,9 +1,13 @@
+import sys
 import tempfile
 import threading
+import types
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
 
+from PyQtApp import constants
 from PyQtApp.translation.local_model_worker import LocalModelWorker
 
 
@@ -76,6 +80,36 @@ class LocalModelWorkerLifecycleTests(unittest.TestCase):
             path.write_bytes(b"small model")
             with self.assertRaises(InterruptedError):
                 worker._sha256_file(path, cancel)
+
+    def test_insufficient_cgroup_aware_ram_is_rejected_before_model_download(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            package_dir = Path(temp_dir) / "llama_cpp"
+            package_dir.mkdir()
+            (package_dir / constants.LOCAL_LLAMA_CPP_MARKER_FILENAME).write_text(
+                constants.LOCAL_LLAMA_CPP_COMMIT,
+                encoding="ascii",
+            )
+            fake_llama = types.ModuleType("llama_cpp")
+            fake_llama.__file__ = str(package_dir / "__init__.py")
+            fake_llama.Llama = object
+            fake_psutil = types.ModuleType("psutil")
+            fake_psutil.virtual_memory = lambda: SimpleNamespace(
+                available=int(3.4 * 1024 ** 3)
+            )
+
+            worker = LocalModelWorker(model_dir=temp_dir)
+            failures = []
+            worker.model_failed.connect(failures.append)
+            with patch.dict(
+                sys.modules,
+                {"llama_cpp": fake_llama, "psutil": fake_psutil},
+            ):
+                with patch("PyQtApp.translation.local_model_worker.urlopen") as mocked_urlopen:
+                    worker.load_model()
+
+            mocked_urlopen.assert_not_called()
+            self.assertEqual(len(failures), 1)
+            self.assertIn("RAM آزاد", failures[0])
 
     def test_cancelled_worker_does_not_start_model_download(self):
         worker = LocalModelWorker()
