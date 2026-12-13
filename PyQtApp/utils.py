@@ -6,6 +6,7 @@ import re
 import emoji # کتابخانه ایموجی
 from typing import Tuple, Dict, List # تایپ هینت‌ها برای وضوح بیشتر
 import traceback # برای چاپ traceback در صورت بروز خطا در تست‌ها
+from .log_sanitizer import sanitize_log_message
 
 # از PyQt6.QtWidgets import QTextBrowser # این ایمپورت دیگر در تابع لاگ استفاده نمی‌شود
 # اگر در توابع دیگر utils.py استفاده می‌شود، باید باقی بماند.
@@ -25,6 +26,7 @@ def log_to_console_and_file(message: str,
         app_name_prefix: (Optional) A prefix string, like the app name, to prepend 
                          to console logs for clarity. Example: "[AppName]"
     """
+    message = sanitize_log_message(message)
     timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3] # اضافه کردن میلی‌ثانیه برای دقت بیشتر
 
     # فرمت لاگ برای کنسول
@@ -43,16 +45,16 @@ def log_to_console_and_file(message: str,
                     os.makedirs(log_dir, exist_ok=True)
                 except OSError as e_mkdir:
                     # اگر نتوانستیم پوشه لاگ را بسازیم، در کنسول خطا چاپ می‌کنیم
-                    print(f"UTILS_LOG_CRITICAL: Could not create log directory '{log_dir}': {e_mkdir}. Log to file will fail for this entry.")
+                    print("UTILS_LOG_CRITICAL: Could not create log directory; path redacted.")
             
             with open(log_filepath, 'a', encoding='utf-8') as f:
                 f.write(file_log_entry + "\n")
         except PermissionError:
             # اگر خطای دسترسی وجود داشت، فقط در کنسول چاپ کن و یک هشدار بده
-            print(f"UTILS_LOG_ERROR: Permission denied to write to log file: {log_filepath}. Message: '{message}'")
+            print("UTILS_LOG_ERROR: Permission denied to write to log file; path and message redacted.")
         except Exception as e:
             # سایر خطاهای احتمالی هنگام نوشتن در فایل لاگ
-            print(f"UTILS_LOG_ERROR: Could not write to log file {log_filepath}: {e}. Message: '{message}'")
+            print(f"UTILS_LOG_ERROR: Could not write to log file: {type(e).__name__}; path and message redacted.")
     
     # آرگومان console_widget از این تابع حذف شده است.
     # اگر نیاز به لاگ در ویجت UI دارید، باید از طریق سیگنال در main_app.py انجام شود،
@@ -92,7 +94,11 @@ def is_emoji_only(text: str) -> bool:
     except Exception as e:
         # Log an error if emoji_list fails unexpectedly (shouldn't happen for valid emoji strings)
         # Assuming log_to_console_and_file is available in utils.py
-        log_to_console_and_file(f"UTILS_EMOJI_ERROR: Could not process emoji list for '{repr(text_stripped)}': {e}", "ERROR")
+        log_to_console_and_file(
+            f"UTILS_EMOJI_ERROR: Could not process emoji list "
+            f"(input_length={len(text_stripped)}, error={type(e).__name__}).",
+            "ERROR",
+        )
         return False # If emoji processing fails, assume it's not emoji-only
 
     # If no emojis were found in the stripped text, it's not emoji-only
