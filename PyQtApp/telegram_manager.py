@@ -346,23 +346,23 @@ class TelegramManager:
     async def download_profile_photo(self, entity_id, file_path: str, download_big: bool = False) -> str | None:
         await self._ensure_loop()
         if not self.is_connected():
-            self._log_message(f"Not connected when trying to download profile photo for entity_id {entity_id}.", constants.LOG_LEVEL_WARN); return None
+            self._log_message("Not connected when trying to download Telegram profile photo.", constants.LOG_LEVEL_WARN); return None
         self._log_message("Attempting to download Telegram profile photo.", constants.LOG_LEVEL_DEBUG)
         try:
             os.makedirs(os.path.dirname(file_path), exist_ok=True)
             entity = await self.client.get_entity(entity_id)
             result_path = await self.client.download_profile_photo(entity, file=file_path, download_big=download_big)
             if result_path: self._log_message("Successfully downloaded Telegram profile photo.", constants.LOG_LEVEL_INFO)
-            else: self._log_message(f"Entity {entity_id} may have no downloadable profile photo.", constants.LOG_LEVEL_INFO)
+            else: self._log_message("Telegram entity may have no downloadable profile photo.", constants.LOG_LEVEL_INFO)
             return result_path 
-        except ValueError: self._log_message(f"Could not find entity for ID {entity_id} to download photo.", constants.LOG_LEVEL_ERROR); return None
-        except errors.AuthKeyError: self._log_message(f"Auth key error during download_profile_photo for {entity_id}.", constants.LOG_LEVEL_ERROR); await self.disconnect(); return None
-        except Exception as e: self._log_message(f"Error downloading profile photo for {entity_id}: {e}", constants.LOG_LEVEL_ERROR); return None
+        except ValueError: self._log_message("Could not find Telegram entity to download profile photo.", constants.LOG_LEVEL_ERROR); return None
+        except errors.AuthKeyError: self._log_message("Auth key error during profile photo download.", constants.LOG_LEVEL_ERROR); await self.disconnect(); return None
+        except Exception as e: self._log_message(f"Error downloading Telegram profile photo: {type(e).__name__}.", constants.LOG_LEVEL_ERROR); return None
 
     async def get_chat_history(self, chat_id, limit=50, offset_id=0, min_id=0, max_id=0, add_offset=0, offset_date=None):
         await self._ensure_loop()
         if not self.is_connected():
-            self._log_message(f"Not connected when trying to get chat history for {chat_id}.", constants.LOG_LEVEL_WARN); raise ConnectionError("Client not connected.")
+            self._log_message("Not connected when trying to get chat history.", constants.LOG_LEVEL_WARN); raise ConnectionError("Client not connected.")
         self._log_message(
             f"Fetching chat history (limit={limit}, offset_id={offset_id}, min_id={min_id}).",
             constants.LOG_LEVEL_INFO,
@@ -374,14 +374,14 @@ class TelegramManager:
                 messages.append(message)
             self._log_message(f"Successfully fetched {len(messages)} Telegram messages.", constants.LOG_LEVEL_INFO)
             return messages
-        except (ValueError, errors.ChatIdInvalidError) as e: self._log_message(f"Invalid chat_id or entity not found: {chat_id} - {e}", constants.LOG_LEVEL_ERROR); raise TelegramManagerError(f"Invalid chat_id/entity: {e}") from e
-        except errors.AuthKeyError: self._log_message(f"Auth key error during get_chat_history for {chat_id}.", constants.LOG_LEVEL_ERROR); await self.disconnect(); raise AuthenticationError("Invalid session.")
-        except Exception as e: self._log_message(f"Error fetching chat history for {chat_id}: {e}", constants.LOG_LEVEL_ERROR); raise TelegramManagerError(f"Error fetching history: {e}") from e
+        except (ValueError, errors.ChatIdInvalidError) as e: self._log_message(f"Invalid Telegram chat/entity reference: {type(e).__name__}.", constants.LOG_LEVEL_ERROR); raise TelegramManagerError("Invalid chat_id/entity.") from e
+        except errors.AuthKeyError: self._log_message("Auth key error during chat history retrieval.", constants.LOG_LEVEL_ERROR); await self.disconnect(); raise AuthenticationError("Invalid session.")
+        except Exception as e: self._log_message(f"Error fetching Telegram chat history: {type(e).__name__}.", constants.LOG_LEVEL_ERROR); raise TelegramManagerError("Error fetching Telegram history.") from e
             
     async def send_message(self, chat_id_or_username, message_text: str):
         await self._ensure_loop()
         if not self.is_connected():
-            self._log_message(f"Not connected when trying to send message to {chat_id_or_username}.", constants.LOG_LEVEL_WARN); raise ConnectionError("Client not connected.")
+            self._log_message("Not connected when trying to send a Telegram message.", constants.LOG_LEVEL_WARN); raise ConnectionError("Client not connected.")
         self._log_message(
             f"Attempting to send Telegram message; destination redacted; payload_length={len(message_text)}.",
             constants.LOG_LEVEL_DEBUG,
@@ -391,13 +391,13 @@ class TelegramManager:
             sent_message = await self.client.send_message(entity, message_text)
             self._log_message("Telegram message sent successfully; destination and message ID redacted.", constants.LOG_LEVEL_INFO)
             return sent_message
-        except (ValueError, errors.RPCError) as e: self._log_message(f"Error sending message to '{chat_id_or_username}': {e}", constants.LOG_LEVEL_ERROR); raise TelegramManagerError(f"Failed to send message: {e}") from e
-        except Exception as e: self._log_message(f"Unexpected error sending message to '{chat_id_or_username}': {e}", constants.LOG_LEVEL_ERROR); raise TelegramManagerError(f"Unexpected send error: {e}") from e
+        except (ValueError, errors.RPCError) as e: self._log_message(f"Error sending Telegram message: {type(e).__name__}.", constants.LOG_LEVEL_ERROR); raise TelegramManagerError("Failed to send Telegram message.") from e
+        except Exception as e: self._log_message(f"Unexpected Telegram send error: {type(e).__name__}.", constants.LOG_LEVEL_ERROR); raise TelegramManagerError("Unexpected Telegram send error.") from e
             
     async def download_media_obj(self, media_obj_or_message, file_path: str, thumb_flag: bool = False) -> str | None:
         await self._ensure_loop()
         if not self.is_connected():
-            self._log_message(f"Not connected when trying to download media to {file_path}.", constants.LOG_LEVEL_WARN); return None
+            self._log_message("Not connected when trying to download Telegram media.", constants.LOG_LEVEL_WARN); return None
         self._log_message(
             f"Attempting Telegram media download (thumbnail={bool(thumb_flag)}).",
             constants.LOG_LEVEL_DEBUG,
@@ -406,8 +406,8 @@ class TelegramManager:
             os.makedirs(os.path.dirname(file_path), exist_ok=True)
             thumb_param = 's' if thumb_flag else None # 's' برای تامبنیل کوچک، یا می‌توانید انواع دیگر را هم مدیریت کنید
             downloaded_path = await self.client.download_media(media_obj_or_message, file=file_path, thumb=thumb_param)
-            if downloaded_path: self._log_message(f"Successfully downloaded media/thumb to {downloaded_path}", constants.LOG_LEVEL_INFO)
-            else: self._log_message(f"Media/thumb download returned no path for {file_path}.", constants.LOG_LEVEL_DEBUG)
+            if downloaded_path: self._log_message("Successfully downloaded Telegram media/thumbnail; path redacted.", constants.LOG_LEVEL_INFO)
+            else: self._log_message("Telegram media/thumbnail download returned no path.", constants.LOG_LEVEL_DEBUG)
             return downloaded_path
-        except (errors.RPCError, asyncio.TimeoutError) as e: self._log_message(f"Error during media download to {file_path}: {e}", constants.LOG_LEVEL_ERROR); return None
-        except Exception as e: self._log_message(f"Unexpected error downloading media to {file_path}: {e}", constants.LOG_LEVEL_ERROR); return None
+        except (errors.RPCError, asyncio.TimeoutError) as e: self._log_message(f"Error during Telegram media download: {type(e).__name__}.", constants.LOG_LEVEL_ERROR); return None
+        except Exception as e: self._log_message(f"Unexpected Telegram media download error: {type(e).__name__}.", constants.LOG_LEVEL_ERROR); return None
