@@ -535,7 +535,7 @@ class TranslationHandler(QObject):
                     gumid = data.get("gumid")
                     status = data.get("status")
                     if status == "connected":
-                        self._log(f"Node.js service confirmed WebSocket connection: {data.get('message')}", constants.LOG_LEVEL_INFO)
+                        self._log("Node.js WebSocket connection confirmed.", constants.LOG_LEVEL_INFO)
                         self.translation_status_update.emit("سرویس ترجمه: Node.js آماده است")
                         continue
                         
@@ -551,11 +551,14 @@ class TranslationHandler(QObject):
                         continue
                         
                     if "error" in data and gumid:
-                        self._log(f"❌ NodeError GUMID {gumid}: {data['error']}", constants.LOG_LEVEL_ERROR)
+                        self._log(
+                            f"Node provider error for GUMID {gumid}; error_length={len(str(data['error']))}.",
+                            constants.LOG_LEVEL_ERROR,
+                        )
                         self._handle_node_response_error(gumid, data["error"])
                     elif "translated_message" in data and gumid:
                         if gumid and gumid.startswith("warmup_cmd_") and status == "success":
-                            self._log(f"Node.js confirmed warm-up command processed: {data.get('message', 'OK')}", constants.LOG_LEVEL_INFO)
+                            self._log("Node.js warm-up command processed.", constants.LOG_LEVEL_INFO)
                         else: 
                             self._log(
                                 f"Node translation completed for GUMID {gumid} "
@@ -579,7 +582,11 @@ class TranslationHandler(QObject):
                         f"Failed to decode Node JSON response ({len(message_str)} characters).",
                         constants.LOG_LEVEL_ERROR,
                     )
-                except Exception as e_proc_msg: self._log(f"❌ Error processing message from Node.js: {type(e_proc_msg).__name__} - {e_proc_msg}", constants.LOG_LEVEL_ERROR)
+                except Exception as e_proc_msg:
+                    self._log(
+                        f"Error processing Node response: {type(e_proc_msg).__name__}.",
+                        constants.LOG_LEVEL_ERROR,
+                    )
         except websockets.exceptions.ConnectionClosed as e_closed:
             log_level_on_close = constants.LOG_LEVEL_WARN if self._is_shutting_down else constants.LOG_LEVEL_ERROR
             self._log(f"🔌 WebSocket connection closed: Code={e_closed.code}, Reason='{e_closed.reason}'. Shutting down: {self._is_shutting_down}", log_level_on_close)
@@ -698,10 +705,16 @@ class TranslationHandler(QObject):
         Removes the request from pending, emits failure signals, and updates status.
         """
         if not gumid: 
-            self._log(f"Translation provider error without GUMID: {error_message}", constants.LOG_LEVEL_ERROR)
+            self._log(
+                f"Translation provider error without GUMID; error_length={len(str(error_message))}.",
+                constants.LOG_LEVEL_ERROR,
+            )
             return
         if gumid not in self._pending_requests:
-            self._log(f"⚠️ Error for GUMID {gumid} but not in pending. Discarding. Error: {error_message}", constants.LOG_LEVEL_WARN)
+            self._log(
+                f"Error for non-pending GUMID {gumid} discarded; error_length={len(str(error_message))}.",
+                constants.LOG_LEVEL_WARN,
+            )
             return
         self._pending_requests.pop(gumid, None)
         self._active_ws_requests_count = max(0, self._active_ws_requests_count - 1)
@@ -961,7 +974,12 @@ class TranslationHandler(QObject):
              self._handle_send_failure(gumid_to_send, "WebSocket not connected (object is None)")
              return
         try:
-            self._log(f"Attempting to send GUMID {gumid_to_send} via WebSocket. Payload: {json.dumps(payload)[:200]}...", constants.LOG_LEVEL_WEBSOCKET)
+            source_length = len(str(payload.get("message_text_for_translator", "")))
+            self._log(
+                f"Attempting to send GUMID {gumid_to_send} via WebSocket; "
+                f"path={payload.get('path_key')}; source_length={source_length}; payload redacted.",
+                constants.LOG_LEVEL_WEBSOCKET,
+            )
             await self._ws_connection.send(json.dumps(payload))
             self._log(f"GUMID {gumid_to_send} successfully sent to Node.js.", constants.LOG_LEVEL_DEBUG)
         except websockets.exceptions.ConnectionClosed as e_closed:
@@ -1146,19 +1164,19 @@ class TranslationHandler(QObject):
             if self.config_manager:
                 try:
                     cfg_og_high = self.config_manager.get_outgoing_high_priority_gemini_url_config()
-                    self._log(f"[URL_FETCH] ConfigManager.get_outgoing_high_priority_gemini_url_config() returned: '{cfg_og_high}'", constants.LOG_LEVEL_DEBUG)
+                    self._log("[URL_FETCH] Outgoing high-priority Gemini URL configured (redacted).", constants.LOG_LEVEL_DEBUG)
                     urls[self.PATH_KEY_OUTGOING_HIGH] = cfg_og_high
 
                     cfg_og_low = self.config_manager.get_outgoing_low_priority_gemini_url_config()
-                    self._log(f"[URL_FETCH] ConfigManager.get_outgoing_low_priority_gemini_url_config() returned: '{cfg_og_low}'", constants.LOG_LEVEL_DEBUG)
+                    self._log("[URL_FETCH] Outgoing low-priority Gemini URL configured (redacted).", constants.LOG_LEVEL_DEBUG)
                     urls[self.PATH_KEY_OUTGOING_LOW] = cfg_og_low
 
                     cfg_inc_high = self.config_manager.get_incoming_high_priority_gemini_url_config()
-                    self._log(f"[URL_FETCH] ConfigManager.get_incoming_high_priority_gemini_url_config() returned: '{cfg_inc_high}'", constants.LOG_LEVEL_DEBUG)
+                    self._log("[URL_FETCH] Incoming high-priority Gemini URL configured (redacted).", constants.LOG_LEVEL_DEBUG)
                     urls[self.PATH_KEY_INCOMING_HIGH] = cfg_inc_high
 
                     cfg_inc_low = self.config_manager.get_incoming_low_priority_gemini_url_config()
-                    self._log(f"[URL_FETCH] ConfigManager.get_incoming_low_priority_gemini_url_config() returned: '{cfg_inc_low}'", constants.LOG_LEVEL_DEBUG)
+                    self._log("[URL_FETCH] Incoming low-priority Gemini URL configured (redacted).", constants.LOG_LEVEL_DEBUG)
                     urls[self.PATH_KEY_INCOMING_LOW] = cfg_inc_low
 
                     for key in [self.PATH_KEY_OUTGOING_HIGH, self.PATH_KEY_OUTGOING_LOW, self.PATH_KEY_INCOMING_HIGH, self.PATH_KEY_INCOMING_LOW]:
@@ -1257,7 +1275,11 @@ class TranslationHandler(QObject):
 
             json_payload = json.dumps(payload_data_for_warm_up)
             
-            self._log(f"Sending INITIALIZE_AND_WARM_UP command to Node.js with GUMID {warmup_gumid}. Payload: {json_payload}", constants.LOG_LEVEL_WEBSOCKET)
+            self._log(
+                f"Sending INITIALIZE_AND_WARM_UP command to Node.js with GUMID {warmup_gumid}; "
+                "configuration values redacted.",
+                constants.LOG_LEVEL_WEBSOCKET,
+            )
             await self._ws_connection.send(json_payload)
             self._log(f"INITIALIZE_AND_WARM_UP command (GUMID: {warmup_gumid}) successfully sent to Node.js.", constants.LOG_LEVEL_SUCCESS)
 
