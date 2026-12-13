@@ -1283,11 +1283,15 @@ class TelegramProxyManager(QObject):
         self.config_manager.save_all_settings()
 
         successful_count = len(successful_sources)
-        unique_new_count = len({
-            proxy_endpoint_key(endpoint)
-            for endpoint in new_proxies
-            if isinstance(endpoint, dict)
-        })
+        unique_new_count = (
+            0
+            if global_error and not stats
+            else len({
+                proxy_endpoint_key(endpoint)
+                for endpoint in new_proxies
+                if isinstance(endpoint, dict)
+            })
+        )
         status = (
             f"واکشی تمام شد: {len(stats)} منبع بررسی شد؛ "
             f"{successful_count} منبع موفق؛ {unique_new_count} پروکسی یکتای جدید؛ "
