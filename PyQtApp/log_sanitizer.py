@@ -25,14 +25,18 @@ _TELEGRAM_BOT_TOKEN = re.compile(r"\b\d{5,}:[A-Za-z0-9_-]{20,}\b")
 _IDENTIFIER = re.compile(r"(?i)\b(?:chat|user|entity|message)[ _-]?id\s*[:= ]\s*-?\d{3,}")
 _PERSIAN_CHAT = re.compile(r"چت(?:\s+[\w-]+){0,3}\s+(?:'[^']*'|\"[^\"]*\"|-?\d{3,})")
 _GENERIC_ID = re.compile(r"(?i)\bID\s*[:=]\s*-?\d{3,}")
-_ENGLISH_CHAT = re.compile(r"(?i)\bchat\s*[:=]\s*[\w-]+")
+_ENGLISH_CHAT = re.compile(
+    r"(?i)\bchat(?:\s+(?:info|history|selected|active))?\s*(?:[:=]\s*|\s+)(?:'[^']*'|\"[^\"]*\"|-?\d{3,})"
+)
+_MESSAGE_VALUE = re.compile(r"(?i)\bmessage\s+-?\d{3,}")
+_PERSIAN_TELEGRAM_ID = re.compile(r"شناسه\s+تلگرامی\s+\d{3,}")
 _TELEGRAM_USERNAME = re.compile(r"(?<![\w\]])@[A-Za-z0-9_]{5,}")
 _POSIX_PATH = re.compile(r"(?<![:/\w])/(?:[^/\s]+/)*[^/\s]+")
 _WINDOWS_PATH = re.compile(r"(?i)\b[A-Z]:\\(?:[^\\\s]+\\)*[^\\\s]+")
 
 
 def sanitize_log_message(message: object) -> str:
-    """Redact credentials, Telegram identifiers and usernames from application logs."""
+    """Redact credentials, Telegram identifiers and private paths from logs."""
     text = str(message)
     # Redact bearer credentials before the generic authorization assignment
     # pattern consumes the "Bearer" scheme token.
@@ -43,7 +47,9 @@ def sanitize_log_message(message: object) -> str:
     text = _IDENTIFIER.sub("[REDACTED_ID]", text)
     text = _PERSIAN_CHAT.sub("چت [REDACTED]", text)
     text = _GENERIC_ID.sub("ID: [REDACTED_ID]", text)
-    text = _ENGLISH_CHAT.sub("chat: [REDACTED_ID]", text)
+    text = _ENGLISH_CHAT.sub("chat [REDACTED_ID]", text)
+    text = _MESSAGE_VALUE.sub("message [REDACTED_ID]", text)
+    text = _PERSIAN_TELEGRAM_ID.sub("شناسه تلگرامی [REDACTED_ID]", text)
     text = _TELEGRAM_USERNAME.sub("@[REDACTED]", text)
     text = _POSIX_PATH.sub("[PATH_REDACTED]", text)
     text = _WINDOWS_PATH.sub("[PATH_REDACTED]", text)
