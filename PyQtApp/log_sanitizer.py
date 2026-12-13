@@ -25,6 +25,7 @@ _TELEGRAM_BOT_TOKEN = re.compile(r"\b\d{5,}:[A-Za-z0-9_-]{20,}\b")
 _IDENTIFIER = re.compile(r"(?i)\b(?:chat|user|entity|message)[ _-]?id\s*[:= ]\s*-?\d{3,}")
 _PERSIAN_CHAT = re.compile(r"چت(?:\s+[\w-]+){0,3}\s+(?:'[^']*'|\"[^\"]*\"|-?\d{3,})")
 _GENERIC_ID = re.compile(r"(?i)\bID\s*[:=]\s*-?\d{3,}")
+_CHAT_SLUG = re.compile(r"(?i)\bchat[-_][\w-]*\d[\w-]*")
 _ENGLISH_CHAT = re.compile(
     r"(?i)\bchat(?:\s+(?:info|history|selected|active))?\s*(?:[:=]\s*|\s+)(?:'[^']*'|\"[^\"]*\"|-?\d{3,})"
 )
@@ -49,6 +50,7 @@ def sanitize_log_message(message: object) -> str:
     text = _PERSIAN_CHAT.sub("چت [REDACTED]", text)
     text = _GENERIC_ID.sub("ID: [REDACTED_ID]", text)
     text = _ENGLISH_CHAT.sub("chat [REDACTED_ID]", text)
+    text = _CHAT_SLUG.sub("chat-[REDACTED_ID]", text)
     text = _MESSAGE_VALUE.sub("message [REDACTED_ID]", text)
     text = _PERSIAN_TELEGRAM_ID.sub("شناسه تلگرامی [REDACTED_ID]", text)
     text = _PERSIAN_TELEGRAM_ID_LABEL.sub("ID تلگرام: [REDACTED_ID]", text)
