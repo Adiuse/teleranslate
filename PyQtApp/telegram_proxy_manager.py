@@ -1261,6 +1261,7 @@ class TelegramProxyManager(QObject):
             for endpoint in new_proxies
             if isinstance(endpoint, dict)
         })
+        global_error = str(payload.get("error") or "").strip()
         status = (
             f"واکشی تمام شد: {len(stats)} منبع بررسی شد؛ "
             f"{successful_count} منبع موفق؛ {unique_new_count} پروکسی یکتای جدید؛ "
@@ -1268,6 +1269,16 @@ class TelegramProxyManager(QObject):
         )
         if payload.get("cancelled"):
             status = "واکشی منابع لغو شد؛ داده‌های سالم قبلی حفظ شدند. " + status
+        elif global_error and not stats:
+            status = (
+                "واکشی منابع ناموفق بود؛ Pool و آمار معتبر قبلی حفظ شدند. "
+                f"خطا: {global_error}"
+            )
+        elif global_error:
+            status = (
+                "واکشی منابع با خطای داخلی/اجرایی پایان یافت؛ داده‌های معتبر قبلی حفظ شدند. "
+                f"خطا: {global_error} " + status
+            )
         source_summaries = [
             (
                 f"{item.get('name')}: {int(item.get('records_read', 0))} رکورد، "
@@ -1281,7 +1292,14 @@ class TelegramProxyManager(QObject):
         if source_summaries:
             status += " جزئیات منابع: " + " | ".join(source_summaries)
         has_source_errors = any(item.get("error") for item in stats)
-        self._set_status(status, "WARN" if (has_source_errors or payload.get("cancelled")) else "INFO")
+        status_level = (
+            "ERROR"
+            if global_error and not stats
+            else "WARN"
+            if (global_error or has_source_errors or payload.get("cancelled"))
+            else "INFO"
+        )
+        self._set_status(status, status_level)
         self.pool_updated.emit(len(self._pool), len(stats), status)
         self.fetch_completed.emit(len(self._pool), status)
 
