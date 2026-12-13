@@ -277,9 +277,10 @@ class ProxyHealthGenerationTests(unittest.TestCase):
         manager.status_changed.connect(statuses.append)
         manager.logger_callback = lambda message, level: log_records.append((message, level))
 
+        untrusted_partial = endpoint("8.8.4.4", "primary")
         manager._handle_fetch_completed({
-            "proxies": [],
-            "proxies_by_source": {},
+            "proxies": [untrusted_partial],
+            "proxies_by_source": {"primary": [untrusted_partial]},
             "stats": [],
             "fetched_at": "",
             "cancelled": False,
@@ -287,6 +288,7 @@ class ProxyHealthGenerationTests(unittest.TestCase):
         })
 
         self.assertEqual(manager._pool, [old_proxy])
+        self.assertNotIn(untrusted_partial, manager._pool)
         self.assertEqual(config.pool, [old_proxy])
         self.assertIn("واکشی منابع ناموفق بود", statuses[-1])
         self.assertEqual(log_records[-1][1], "ERROR")
