@@ -130,19 +130,17 @@ _NUMBER_PATTERN = re.compile(
     r"(?<![A-Za-z0-9_])\d+(?:[.,:/-]\d+)*(?![A-Za-z0-9_])"
 )
 _LINE_BREAK_PATTERN = re.compile(r"\r\n|\r|\n")
-_EMOJI_BASE = r"[\\U0001F300-\\U0001FAFF\\u2600-\\u27BF]"
-_EMOJI_COMPONENT = rf"{_EMOJI_BASE}(?:\\uFE0F|\\uFE0E)?[\\U0001F3FB-\\U0001F3FF]?"
+_EMOJI_BASE = r"[\U0001F300-\U0001FAFF\u2600-\u27BF]"
+_EMOJI_COMPONENT = rf"{_EMOJI_BASE}(?:\uFE0F|\uFE0E)?[\U0001F3FB-\U0001F3FF]?"
 _EMOJI_PATTERN = re.compile(
     r"(?:"
-    r"[\\U0001F1E6-\\U0001F1FF]{2}"
-    r"|[0-9#*]\\uFE0F?\\u20E3"
-    r"|\\U0001F3F4[\\U000E0020-\\U000E007E]+\\U000E007F"
-    rf"|{_EMOJI_COMPONENT}(?:\\u200D{_EMOJI_COMPONENT})*"
+    r"[\U0001F1E6-\U0001F1FF]{2}"
+    r"|[0-9#*]\uFE0F?\u20E3"
+    r"|\U0001F3F4[\U000E0020-\U000E007E]+\U000E007F"
+    rf"|{_EMOJI_COMPONENT}(?:\u200D{_EMOJI_COMPONENT})*"
     r")"
 )
-_MARKER_PREFIX_RE = re.compile(r"ZXQKEEP[0-9A-F]{16}")
-_MARKER_RE = re.compile(r"ZXQKEEP[0-9A-F]{16}\\d{6}QXZ")
-
+_MARKER_RE = re.compile(r"ZXQKEEP[0-9A-F]{16}\d{6}QXZ")
 
 
 def protect_translation_tokens(source_text: str) -> tuple[str, dict[str, str]]:
