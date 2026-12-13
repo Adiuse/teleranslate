@@ -33,7 +33,7 @@ try:
     from .translation.translation_handler import TranslationHandler
 except ImportError as e:
     _TRANSLATION_HANDLER_IMPORT_ERROR = e
-    print(f"CRITICAL ERROR: Could not import TranslationHandler: {e}. Please ensure the file and its path are correct.")
+    print(sanitize_log_message(f"CRITICAL ERROR: Could not import TranslationHandler: {type(e).__name__}. Please ensure the file and its path are correct."))
     # Placeholder برای TranslationHandler در صورت بروز خطا در import
     class TranslationHandler(QObject): # <--- Placeholder هم از QObject ارث‌بری می‌کند
         log_message_signal = pyqtSignal(str, str)
@@ -55,7 +55,7 @@ except ImportError as e:
         def is_queue_idle(self): self._log_placeholder_warning("is_queue_idle"); return True
         def get_pending_count(self): self._log_placeholder_warning("get_pending_count"); return 0
         def _log_placeholder_warning(self, method_name: str):
-            print(f"WARNING: Using Placeholder TranslationHandler.{method_name}() due to import error. Translation functionality will be disabled.")
+            print(sanitize_log_message(f"WARNING: Using Placeholder TranslationHandler.{method_name}() due to import error. Translation functionality will be disabled."))
 
 
 from .telegram_manager import TelegramManager, AuthenticationError, ProxyError, TelegramManagerError
@@ -99,7 +99,7 @@ class LocalTranslatorApp(QMainWindow):
                 f"امکان مقداردهی اولیه تنظیمات برنامه وجود ندارد: {error}\n"
                 "برنامه بسته خواهد شد."
             )
-            print(f"CRITICAL_ERROR_INIT_CONFIG: {critical_error_msg}")
+            print(sanitize_log_message(f"CRITICAL_ERROR_INIT_CONFIG: {critical_error_msg}"))
             QMessageBox.critical(self, "خطای بحرانی در تنظیمات", critical_error_msg)
             sys.exit(1)
 
@@ -660,7 +660,7 @@ class LocalTranslatorApp(QMainWindow):
             try:
                 log_filepath_val = self.config_manager.get_log_filepath()
             except Exception as e_cfg_log: # اگر get_log_filepath خطا دهد (بعید است با ساختار جدید)
-                 print(f"INTERNAL LOGGING ERROR: Could not get log_filepath from config_manager: {e_cfg_log}")
+                 print(sanitize_log_message(f"INTERNAL LOGGING ERROR: Could not get log_filepath from config_manager: {type(e_cfg_log).__name__}"))
 
         log_to_console_and_file(
             message=message, level=level,
@@ -676,7 +676,7 @@ class LocalTranslatorApp(QMainWindow):
             except RuntimeError: # اگر ویجت از بین رفته باشد (مثلاً هنگام بسته شدن برنامه)
                 pass
             except Exception as e_emit_log: # سایر خطاهای احتمالی در emit
-                 print(f"ERROR emitting log to widget: {e_emit_log}")
+                 print(sanitize_log_message(f"ERROR emitting log to widget: {type(e_emit_log).__name__}"))
 
 
     def _init_ui_components(self):
@@ -3001,10 +3001,12 @@ def main():
             exit_code = app.exec()
     except Exception as e_main:
         timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        error_message_short = f"خطای اصلی و بحرانی در اجرای برنامه: {type(e_main).__name__}: {e_main}"
+        error_message_short = sanitize_log_message(
+            f"خطای اصلی و بحرانی در اجرای برنامه: {type(e_main).__name__}: {e_main}"
+        )
         print(f"[{timestamp}] [{constants.LOG_LEVEL_CRITICAL_ERROR_MAIN}] {error_message_short}")
         import traceback
-        detailed_error_message = traceback.format_exc()
+        detailed_error_message = sanitize_log_message(traceback.format_exc())
         print(detailed_error_message)
         log_path_fallback = os.path.join(os.getcwd(), f"{constants.APP_NAME}_critical_error.log")
         try:
@@ -3012,7 +3014,7 @@ def main():
                 f_err_log.write(f"\n--- MAIN EXECUTION ERROR ({timestamp}) ---\n{error_message_short}\n{detailed_error_message}\n--- END ERROR ---\n")
             QMessageBox.critical(None, "خطای بحرانی در برنامه", f"یک خطای پیش‌بینی نشده و جدی در اجرای برنامه رخ داد.\nجزئیات:\n{str(e_main)[:500]}...\n\nاطلاعات کامل خطا در فایل زیر ذخیره شد:\n{log_path_fallback}")
         except Exception as e_log_fallback:
-            print(f"خطا در ذخیره لاگ بحرانی در فایل: {e_log_fallback}")
+            print(sanitize_log_message(f"خطا در ذخیره لاگ بحرانی در فایل: {type(e_log_fallback).__name__}"))
             QMessageBox.critical(None, "خطای بحرانی در برنامه", f"یک خطای پیش‌بینی نشده و جدی در اجرای برنامه رخ داد.\nجزئیات:\n{str(e_main)[:500]}...\n\nهمچنین امکان ذخیره جزئیات کامل خطا در فایل لاگ وجود نداشت.")
         exit_code = 1
     finally:
@@ -3022,9 +3024,9 @@ def main():
             try:
                 translator_app_ui._log(final_log_message, constants.LOG_LEVEL_APP_LIFECYCLE)
             except Exception: # اگر _log در این مرحله کار نکند (مثلاً config_manager از بین رفته باشد)
-                print(f"لاگ نهایی (چاپ مستقیم): {final_log_message}")
+                print(sanitize_log_message(f"لاگ نهایی (چاپ مستقیم): {final_log_message}"))
         else:
-            print(f"لاگ نهایی (چاپ مستقیم): {final_log_message}")
+            print(sanitize_log_message(f"لاگ نهایی (چاپ مستقیم): {final_log_message}"))
         
         # اطمینان از خروج کامل برنامه (مخصوصاً اگر نخ‌هایی هنوز در حال اجرا باشند)
         # این معمولاً لازم نیست اگر همه چیز به درستی مدیریت شده باشد، اما برای اطمینان.
