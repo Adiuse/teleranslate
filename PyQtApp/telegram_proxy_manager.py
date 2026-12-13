@@ -964,9 +964,13 @@ class TelegramProxyManager(QObject):
         # A bound QObject slot ensures this callback is marshalled to the
         # controller's Qt thread rather than running in the worker thread.
         thread = self.sender()
-        if thread is not None and self._thread is thread:
-            self._thread = None
+        if thread is not None and self._thread is not thread:
+            # A queued completion from an older QThread must not consume work
+            # queued for a newer operation.
+            thread.deleteLater()
+            return
         if thread is not None:
+            self._thread = None
             thread.deleteLater()
         if self._shutdown_requested:
             if self._thread is None or not self._thread.isRunning():
