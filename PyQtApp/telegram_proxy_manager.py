@@ -1252,8 +1252,8 @@ class TelegramProxyManager(QObject):
                 if isinstance(endpoint, dict):
                     name = str(endpoint.get("source", "")).casefold()
                     proxies_by_source.setdefault(name, []).append(endpoint)
-            if not stats:
-                successful_sources.update(proxies_by_source)
+        if not stats:
+            successful_sources.update(proxies_by_source)
 
         self._pool = merge_proxy_pools_fairly(
             self._pool,
