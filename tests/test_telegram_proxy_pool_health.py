@@ -183,6 +183,10 @@ class ProxyHealthGenerationTests(unittest.TestCase):
             def isRunning(self): return True
 
         manager._thread = BusyOperation()
+        # A health probe requires the same credentials that
+        # start_health_monitor() stores in production.
+        manager._api_id = 12345
+        manager._api_hash = "test-api-hash"
         manager._start_health_probe()
         self.assertTrue(manager._health_probe_due)
 
