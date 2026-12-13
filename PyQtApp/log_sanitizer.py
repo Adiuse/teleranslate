@@ -8,10 +8,14 @@ import re
 _SECRET_ASSIGNMENT = re.compile(
     r"""(?ix)
     \b(
-        api[_ -]?hash|api[_ -]?key|client[_ -]?secret|password|passwd|secret|key|signature|sig|cookie|csrf|
+        api[_ -]?hash|api[_ -]?key|client[_ -]?secret|auth[_ -]?key|
+        password|passwd|secret|key|signature|sig|cookie|csrf|
         access[_ -]?token|refresh[_ -]?token|token|
-        authorization|phone(?:[_ -]?number)?|
-        session(?:[_ -]?(?:name|string|key))?|bot[_ -]?token
+        authorization|phone(?:[_ -]?number)?|phone[_ -]?code|
+        verification[_ -]?code|login[_ -]?code|otp|
+        two[_ -]?factor[_ -]?password|2fa[_ -]?password|
+        proxy[_ -]?user(?:name)?|telegram[_ -]?username|username|
+        session(?:[_ -]?(?:name|string|key|file|data))?|bot[_ -]?token
     )\b
     (\s*[:=]\s*)
     (?:"[^"]*"|'[^']*'|[^\s,;]+)
@@ -33,12 +37,20 @@ _MESSAGE_VALUE = re.compile(r"(?i)\bmessage\s+-?\d{3,}")
 _PERSIAN_TELEGRAM_ID = re.compile(r"شناسه\s+تلگرامی\s+\d{3,}")
 _PERSIAN_TELEGRAM_ID_LABEL = re.compile(r"(?i)ID\s+تلگرام\s*[:=]\s*\d{3,}")
 _TELEGRAM_USERNAME = re.compile(r"(?<![\w\]])@[A-Za-z0-9_]{5,}")
+_QUOTED_PATH = re.compile(r"""(?i)(["'])(?:/[^\r\n"']+|[A-Z]:\\[^\r\n"']+)\1""")
+_LABELED_PATH = re.compile(
+    r"""(?ix)
+    \b(?:model|session|log|data|cache|file|directory|folder|script)?[_ -]?path
+    \s*[:=]\s*
+    (?:"[^"]*"|'[^']*'|/(?:[^\r\n,;]+)|[A-Z]:\\[^\r\n,;]+)
+    """
+)
 _POSIX_PATH = re.compile(r"(?<![:/\w])/(?:[^/\s]+/)*[^/\s]+")
 _WINDOWS_PATH = re.compile(r"(?i)\b[A-Z]:\\(?:[^\\\s]+\\)*[^\\\s]+")
 
 
 def sanitize_log_message(message: object) -> str:
-    """Redact credentials, Telegram identifiers and private paths from logs."""
+    """Redact credentials, Telegram identifiers and private filesystem paths."""
     text = str(message)
     # Redact bearer credentials before the generic authorization assignment
     # pattern consumes the "Bearer" scheme token.
@@ -55,6 +67,8 @@ def sanitize_log_message(message: object) -> str:
     text = _PERSIAN_TELEGRAM_ID.sub("شناسه تلگرامی [REDACTED_ID]", text)
     text = _PERSIAN_TELEGRAM_ID_LABEL.sub("ID تلگرام: [REDACTED_ID]", text)
     text = _TELEGRAM_USERNAME.sub("@[REDACTED]", text)
+    text = _QUOTED_PATH.sub("[PATH_REDACTED]", text)
+    text = _LABELED_PATH.sub("path=[PATH_REDACTED]", text)
     text = _POSIX_PATH.sub("[PATH_REDACTED]", text)
     text = _WINDOWS_PATH.sub("[PATH_REDACTED]", text)
     if len(text) > 4000:
