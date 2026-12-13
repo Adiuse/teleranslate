@@ -2,6 +2,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from PyQtApp.translation.local_model_worker import LocalModelWorker
 
@@ -75,6 +76,14 @@ class LocalModelWorkerLifecycleTests(unittest.TestCase):
             path.write_bytes(b"small model")
             with self.assertRaises(InterruptedError):
                 worker._sha256_file(path, cancel)
+
+    def test_cancelled_worker_does_not_start_model_download(self):
+        worker = LocalModelWorker()
+        worker.request_stop()
+        with patch("PyQtApp.translation.local_model_worker.urlopen") as mocked_urlopen:
+            with self.assertRaises(InterruptedError):
+                worker._download_model()
+        mocked_urlopen.assert_not_called()
 
     def test_worker_destruction_releases_native_model(self):
         worker = LocalModelWorker()
