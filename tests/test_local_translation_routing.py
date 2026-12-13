@@ -21,6 +21,39 @@ class LocalTranslationRoutingTests(unittest.TestCase):
             engine="local",
         )
 
+    def test_local_shutdown_requests_stop_without_blocking_on_qthread_wait(self):
+        handler = self.make_handler()
+
+        class FakeWorker:
+            stop_requested = False
+            def request_stop(self):
+                self.stop_requested = True
+
+        class FakeThread:
+            running = True
+            quit_called = False
+            wait_called = False
+            def isRunning(self):
+                return self.running
+            def quit(self):
+                self.quit_called = True
+            def wait(self, *_args):
+                self.wait_called = True
+                raise AssertionError("GUI shutdown must not block on QThread.wait")
+
+        worker = FakeWorker()
+        thread = FakeThread()
+        handler._local_worker = worker
+        handler._local_thread = thread
+
+        result = handler.stop_all_translations()
+
+        self.assertFalse(result)
+        self.assertTrue(worker.stop_requested)
+        self.assertTrue(thread.quit_called)
+        self.assertFalse(thread.wait_called)
+        thread.running = False
+
     def test_local_request_uses_raw_text_and_keeps_all_emojis(self):
         handler = self.make_handler()
         raw_text = "😀Hello 😂middle 👍"
