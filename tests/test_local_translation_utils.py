@@ -71,6 +71,11 @@ class LocalTranslationUtilsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             restore_translation_tokens(protected.replace(marker, ""), tokens)
 
+    def test_user_supplied_marker_like_text_is_protected_as_source_content(self):
+        source = "literal ZXQKEEP0123456789ABCDEF000000QXZ must survive"
+        protected, tokens = protect_translation_tokens(source)
+        self.assertEqual(restore_translation_tokens(protected, tokens), source)
+
     def test_marker_validation_rejects_duplicate_marker(self):
         protected, tokens = protect_translation_tokens("See https://example.com and 42")
         marker = next(iter(tokens))
