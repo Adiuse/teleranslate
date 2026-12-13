@@ -130,6 +130,26 @@ class TelegramManager:
     def _is_transport_error(error: BaseException) -> bool:
         return isinstance(error, (OSError, ConnectionError, asyncio.TimeoutError))
 
+    @staticmethod
+    def _is_authentication_rpc_error(error: BaseException) -> bool:
+        """Recognize common Telegram login/session RPC failures separately from rate limits."""
+        error_names = (
+            "PhoneNumberInvalidError",
+            "PhoneNumberBannedError",
+            "PhoneCodeInvalidError",
+            "PhoneCodeExpiredError",
+            "PhoneNumberUnoccupiedError",
+            "PasswordHashInvalidError",
+            "SessionExpiredError",
+            "SessionRevokedError",
+        )
+        error_types = []
+        for name in error_names:
+            error_type = getattr(errors, name, None)
+            if isinstance(error_type, type):
+                error_types.append(error_type)
+        return bool(error_types) and isinstance(error, tuple(error_types))
+
     # --- سایر متدها باید به‌روز شوند تا از self._log_message استفاده کنند ---
     # مثال برای یک متد:
     async def _ensure_loop(self):
@@ -183,7 +203,13 @@ class TelegramManager:
                 ) from error
             except errors.RPCError as error:
                 self._is_connected = False
-                raise TelegramRPCError(f"Telegram RPC error during transport setup: {type(error).__name__}: {error}") from error
+                if self._is_authentication_rpc_error(error):
+                    raise AuthenticationError(
+                        f"Telegram authentication failed: {type(error).__name__}"
+                    ) from error
+                raise TelegramRPCError(
+                    f"Telegram RPC error during transport setup: {type(error).__name__}: {error}"
+                ) from error
             except Exception as error:
                 self._is_connected = False
                 if self.proxy_config and self._contains_socks_proxy_error(error):
@@ -243,7 +269,13 @@ class TelegramManager:
             raise AuthenticationError(f"Invalid session or auth key ({type(error).__name__}). Please re-authenticate.") from error
         except errors.RPCError as error:
             self._is_connected = bool(self.client.is_connected())
-            raise TelegramRPCError(f"Telegram RPC request failed: {type(error).__name__}: {error}") from error
+            if self._is_authentication_rpc_error(error):
+                raise AuthenticationError(
+                    f"Telegram authentication failed: {type(error).__name__}"
+                ) from error
+            raise TelegramRPCError(
+                f"Telegram RPC request failed: {type(error).__name__}: {error}"
+            ) from error
         except Exception as error:
             self._is_connected = bool(self.client.is_connected())
             if self.proxy_config and self._contains_socks_proxy_error(error):
