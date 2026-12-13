@@ -44,6 +44,26 @@ class SensitiveLogRedactionTests(unittest.TestCase):
         for identifier in ("123456", "chat-1", "987654", "555666"):
             self.assertNotIn(identifier, redacted)
 
+    def test_redacts_telegram_auth_material_and_proxy_usernames(self):
+        message = (
+            "auth_key=abcdef012345 phone_code=12345 otp=998877 "
+            "username=alice proxy_username=bob telegram_username=charlie"
+        )
+        redacted = sanitize_log_message(message)
+        for secret in ("abcdef012345", "12345", "998877", "alice", "bob", "charlie"):
+            self.assertNotIn(secret, redacted)
+
+    def test_redacts_quoted_and_labeled_paths_with_spaces(self):
+        message = (
+            "model_path=/home/alice/My Models/model.gguf; "
+            "session file='C:\\Users\\Alice Smith\\App Data\\session.session'; "
+            "ordinary_url=https://example.com/a/b"
+        )
+        redacted = sanitize_log_message(message)
+        self.assertNotIn("/home/alice/My Models/model.gguf", redacted)
+        self.assertNotIn("C:\\Users\\Alice Smith\\App Data\\session.session", redacted)
+        self.assertIn("https://example.com/a/b", redacted)
+
     def test_caps_unbounded_log_payloads(self):
         redacted = sanitize_log_message("x" * 5000)
         self.assertLessEqual(len(redacted), 4020)
